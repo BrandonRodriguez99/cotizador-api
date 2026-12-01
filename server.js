@@ -10387,8 +10387,10 @@ app.post('/api/upload/foto-5s', autenticar, async (req, res) => {
       folder: '5s',
       resource_type: 'image',
     });
+    console.log(`✅ Foto 5S subida a Cloudinary: ${result.secure_url}`);
     res.json({ url: result.secure_url });
   } catch (err) {
+    console.log('❌ Error Cloudinary 5S:', err.message);
     res.status(500).json({ error: err.message || 'No se pudo subir la imagen' });
   }
 });
