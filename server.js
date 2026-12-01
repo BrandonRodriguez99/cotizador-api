@@ -5793,9 +5793,9 @@ app.put('/api/portales/:id', autenticar, async (req, res) => {
         const c = calendario[ci];
         await pool.request()
           .input('pid', sql.Int, id)
-          .input('fid', sql.Int, c.formularioId || c.FormularioId)
-          .input('si', sql.Int, c.semanaInicio || c.SemanaInicio)
-          .input('da', sql.Int, c.diasActiva || c.DiasActiva || 7)
+          .input('fid', sql.Int, c.formularioId ?? c.FormularioId)
+          .input('si', sql.Int, c.semanaInicio ?? c.SemanaInicio ?? 0)
+          .input('da', sql.Int, c.diasActiva ?? c.DiasActiva ?? 7)
           .input('pf', sql.NVarChar(200), c.perfil || c.Perfil || null)
           .input('em', sql.NVarChar(100), c.empresa || c.Empresa || null)
           .input('o', sql.Int, ci)
