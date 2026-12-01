@@ -2301,16 +2301,34 @@ app.post("/api/usuarios", autenticar, soloAdmin, async (req, res) => {
 app.put("/api/usuarios/:id", autenticar, soloAdmin, async (req, res) => {
   try {
     if (!ensurePool(res)) return;
-    const { nombre, rol, activo } = req.body;
-    await pool.request()
-      .input("id", sql.Int, Number(req.params.id))
+    const { nombre, rol, activo, correo } = req.body;
+    const uid = Number(req.params.id);
+    const prev = await pool.request().input("id", sql.Int, uid)
+      .query("SELECT Nombre, Correo FROM dbo.Usuarios WHERE UsuarioId = @id");
+    const anteriorNombre = prev.recordset[0]?.Nombre;
+
+    let updateQ = "UPDATE dbo.Usuarios SET Nombre = @Nombre, Rol = @Rol, Activo = @Activo";
+    const rq = pool.request()
+      .input("id", sql.Int, uid)
       .input("Nombre", sql.NVarChar(200), nombre)
       .input("Rol", sql.NVarChar(50), rol)
-      .input("Activo", sql.Bit, activo !== false ? 1 : 0)
-      .query("UPDATE dbo.Usuarios SET Nombre = @Nombre, Rol = @Rol, Activo = @Activo WHERE UsuarioId = @id");
+      .input("Activo", sql.Bit, activo !== false ? 1 : 0);
+    if (correo) {
+      updateQ += ", Correo = @Correo";
+      rq.input("Correo", sql.NVarChar(150), correo);
+    }
+    updateQ += " WHERE UsuarioId = @id";
+    await rq.query(updateQ);
+
+    if (anteriorNombre && nombre && anteriorNombre !== nombre) {
+      await pool.request()
+        .input("old", sql.NVarChar(200), anteriorNombre)
+        .input("new", sql.NVarChar(200), nombre)
+        .query("UPDATE dbo.OrdenesCompra SET Creador = @new WHERE Creador = @old");
+    }
     res.sendStatus(204);
   } catch (err) {
-    res.status(500).json({ error: "Error al actualizar usuario" });
+    res.status(500).json({ error: err.message || "Error al actualizar usuario" });
   }
 });
 
