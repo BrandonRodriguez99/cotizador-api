@@ -5921,9 +5921,10 @@ app.get('/api/public/portal/:slug/alumno', async (req, res) => {
     // Filter forms by calendar rules (time + perfil)
     const formIdsActivos = [];
     for (const rule of cal.recordset) {
+      const esCualquier = rule.SemanaInicio === 0;
       const diaInicioRegla = (rule.SemanaInicio - 1) * 7;
       const diaFinRegla = diaInicioRegla + rule.DiasActiva;
-      const timeOk = diffDays >= diaInicioRegla && diffDays < diaFinRegla;
+      const timeOk = esCualquier || (diffDays >= diaInicioRegla && diffDays < diaFinRegla);
       const perfilOk = !rule.Perfil || rule.Perfil.trim() === '' || rule.Perfil.trim().toLowerCase() === alumnoPerfil.toLowerCase();
       if (timeOk && perfilOk) {
         formIdsActivos.push(rule.FormularioId);
