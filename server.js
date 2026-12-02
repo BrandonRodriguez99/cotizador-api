@@ -10403,7 +10403,7 @@ app.get('/api/cincos/dashboard/:proyectoId', autenticar, async (req, res) => {
       ORDER BY t.Nombre, a.Nombre
     `);
     const r3 = await pool.request().input('pid', sql.Int, pid).query(`
-      SELECT TOP 3 a.Champion, a.ChampionId,
+      SELECT a.Champion, a.ChampionId,
         SUM(CASE WHEN ac.AccionId IS NOT NULL THEN 1 ELSE 0 END) AS total,
         SUM(CASE WHEN ac.Estatus='completado' THEN 1 ELSE 0 END) AS done
       FROM CincoS_Areas a
