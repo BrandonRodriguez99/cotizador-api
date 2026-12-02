@@ -6320,32 +6320,60 @@ app.get('/api/seguimiento-opt/historico', autenticar, async (req, res) => {
     if (!ensurePool(res)) return;
     const meses = parseInt(req.query.meses) || 12;
 
-    // 1. Main aggregates from OperacionesUDAT grouped by month & empresa
+    // 1. Main aggregates — liberados by FechaLiberacion, bajas by FechaBaja
     const anio = req.query.anio ? parseInt(req.query.anio) : null;
     const mes = req.query.mes ? parseInt(req.query.mes) : null;
-    let dateFilter = `dFechaLiberacionRealOPT >= DATEADD(MONTH, -${meses}, GETDATE())`;
-    if (anio && mes) {
-      dateFilter = `FORMAT(dFechaLiberacionRealOPT, 'yyyy-MM') = '${anio}-${String(mes).padStart(2, '0')}'`;
-    } else if (anio) {
-      dateFilter = `YEAR(dFechaLiberacionRealOPT) = ${anio}`;
+    function buildDateFilter(col) {
+      if (anio && mes) return `FORMAT(${col}, 'yyyy-MM') = '${anio}-${String(mes).padStart(2, '0')}'`;
+      if (anio) return `YEAR(${col}) = ${anio}`;
+      return `${col} >= DATEADD(MONTH, -${meses}, GETDATE())`;
     }
-    const mainRes = await pool.request().query(`
-      SELECT FORMAT(dFechaLiberacionRealOPT, 'yyyy-MM') AS mes,
-             CASE iIdEmpresa WHEN 1 THEN 'ALA' WHEN 10 THEN 'LARMEX' ELSE 'UDAT' END AS empresa,
-             COUNT(*) AS total,
-             SUM(CASE WHEN sEstatus = 'Liberado' THEN 1 ELSE 0 END) AS liberados,
-             SUM(CASE WHEN sEstatus = 'Baja' THEN 1 ELSE 0 END) AS bajas,
-             SUM(CASE WHEN sEstatus = 'Baja' AND sEtapa = 'OPT' THEN 1 ELSE 0 END) AS bajasOPT,
-             SUM(CASE WHEN sModuloRemedial IS NOT NULL AND sModuloRemedial <> '' AND sModuloRemedial <> 'No aplica' THEN 1 ELSE 0 END) AS remediales,
-             ROUND(AVG(CASE WHEN fSatisfaccionAlumnoFinal > 0 THEN fSatisfaccionAlumnoFinal END) * 100, 1) AS satisfaccionProm,
-             ROUND(AVG(CASE WHEN sCalificacionLiberacion IS NOT NULL AND sCalificacionLiberacion <> ''
-               THEN TRY_CAST(sCalificacionLiberacion AS FLOAT) END), 1) AS califLiberacionProm
-      FROM dbo.OperacionesUDAT
-      WHERE ${dateFilter}
-        AND dFechaEgresoUDATReal IS NOT NULL AND dFechaEgresoUDATReal > '1901-01-01'
-      GROUP BY FORMAT(dFechaLiberacionRealOPT, 'yyyy-MM'),
-               CASE iIdEmpresa WHEN 1 THEN 'ALA' WHEN 10 THEN 'LARMEX' ELSE 'UDAT' END
-      ORDER BY mes DESC, empresa`);
+    const dateFilterLib = buildDateFilter('dFechaLiberacionRealOPT');
+    const dateFilterBaja = buildDateFilter('dFechaBaja');
+
+    const [libRes, bajaRes] = await Promise.all([
+      pool.request().query(`
+        SELECT FORMAT(dFechaLiberacionRealOPT, 'yyyy-MM') AS mes,
+               CASE iIdEmpresa WHEN 1 THEN 'ALA' WHEN 10 THEN 'LARMEX' ELSE 'UDAT' END AS empresa,
+               COUNT(*) AS liberados,
+               SUM(CASE WHEN sModuloRemedial IS NOT NULL AND sModuloRemedial <> '' AND sModuloRemedial <> 'No aplica' THEN 1 ELSE 0 END) AS remediales,
+               ROUND(AVG(CASE WHEN fSatisfaccionAlumnoFinal > 0 THEN fSatisfaccionAlumnoFinal END) * 100, 1) AS satisfaccionProm,
+               ROUND(AVG(CASE WHEN sCalificacionLiberacion IS NOT NULL AND sCalificacionLiberacion <> ''
+                 THEN TRY_CAST(sCalificacionLiberacion AS FLOAT) END), 1) AS califLiberacionProm
+        FROM dbo.OperacionesUDAT
+        WHERE ${dateFilterLib}
+          AND dFechaEgresoUDATReal IS NOT NULL AND dFechaEgresoUDATReal > '1901-01-01'
+          AND sEstatus = 'Liberado'
+          AND dFechaLiberacionRealOPT > '1901-01-01'
+        GROUP BY FORMAT(dFechaLiberacionRealOPT, 'yyyy-MM'),
+                 CASE iIdEmpresa WHEN 1 THEN 'ALA' WHEN 10 THEN 'LARMEX' ELSE 'UDAT' END`),
+      pool.request().query(`
+        SELECT FORMAT(dFechaBaja, 'yyyy-MM') AS mes,
+               CASE iIdEmpresa WHEN 1 THEN 'ALA' WHEN 10 THEN 'LARMEX' ELSE 'UDAT' END AS empresa,
+               COUNT(*) AS bajasOPT
+        FROM dbo.OperacionesUDAT
+        WHERE ${dateFilterBaja}
+          AND dFechaEgresoUDATReal IS NOT NULL AND dFechaEgresoUDATReal > '1901-01-01'
+          AND sEstatus = 'Baja' AND sEtapa = 'OPT'
+          AND dFechaBaja IS NOT NULL AND dFechaBaja > '1901-01-01'
+        GROUP BY FORMAT(dFechaBaja, 'yyyy-MM'),
+                 CASE iIdEmpresa WHEN 1 THEN 'ALA' WHEN 10 THEN 'LARMEX' ELSE 'UDAT' END`),
+    ]);
+
+    // Merge liberados + bajas into unified rows
+    const merged = {};
+    for (const r of libRes.recordset) {
+      const k = `${r.mes}|${r.empresa}`;
+      merged[k] = { mes: r.mes, empresa: r.empresa, liberados: r.liberados, bajasOPT: 0, remediales: r.remediales, satisfaccionProm: r.satisfaccionProm, califLiberacionProm: r.califLiberacionProm };
+    }
+    for (const r of bajaRes.recordset) {
+      const k = `${r.mes}|${r.empresa}`;
+      if (!merged[k]) merged[k] = { mes: r.mes, empresa: r.empresa, liberados: 0, bajasOPT: 0, remediales: 0, satisfaccionProm: null, califLiberacionProm: null };
+      merged[k].bajasOPT = r.bajasOPT;
+    }
+    const mainRecords = Object.values(merged).map(r => ({ ...r, total: r.liberados + r.bajasOPT }));
+    mainRecords.sort((a, b) => b.mes.localeCompare(a.mes) || a.empresa.localeCompare(b.empresa));
+    const dateFilter = dateFilterLib;
 
     // 2. Cumplimiento registro KM/H — only for liberados, by month
     let kmData = [];
@@ -6561,7 +6589,7 @@ app.get('/api/seguimiento-opt/historico', autenticar, async (req, res) => {
     } catch (e) { console.log('Warn: historico encuestas load:', e.message); }
 
     res.json({
-      resumen: mainRes.recordset,
+      resumen: mainRecords,
       kmRegistro: kmData,
       evaluaciones: evalData,
       encuestas: encuestaData,
