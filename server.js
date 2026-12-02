@@ -261,6 +261,12 @@ sql
           IF EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('dbo.OrdenesCompra') AND name='Folio' AND is_nullable=0)
             ALTER TABLE dbo.OrdenesCompra ALTER COLUMN Folio NVARCHAR(50) NULL;
 
+          -- Fix: actualizar nombre de usuario renombrado en OCs y tablas relacionadas
+          UPDATE dbo.OrdenesCompra SET Creador = 'Fernanda Rivas' WHERE Creador = 'Fernanda Mata Villarreal';
+          UPDATE dbo.OrdenesCompra SET ModificadoPor = 'Fernanda Rivas' WHERE ModificadoPor = 'Fernanda Mata Villarreal';
+          UPDATE dbo.OrdenesCompra SET RechazadoPor = 'Fernanda Rivas' WHERE RechazadoPor = 'Fernanda Mata Villarreal';
+          UPDATE dbo.OrdenesCompraAprobaciones SET AprobadoPor = 'Fernanda Rivas' WHERE AprobadoPor = 'Fernanda Mata Villarreal';
+
           -- Columnas adicionales en Cursos
           IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('dbo.Cursos') AND name='Costo')
             ALTER TABLE dbo.Cursos ADD Costo DECIMAL(18,2) NULL;
