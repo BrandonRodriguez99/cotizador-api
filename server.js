@@ -6314,6 +6314,253 @@ app.get('/api/seguimiento-opt', autenticar, async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// GET /api/seguimiento-opt/historico — datos históricos por mes/empresa
+app.get('/api/seguimiento-opt/historico', autenticar, async (req, res) => {
+  try {
+    if (!ensurePool(res)) return;
+    const meses = parseInt(req.query.meses) || 12;
+
+    // 1. Main aggregates from OperacionesUDAT grouped by month & empresa
+    const mainRes = await pool.request().input('meses', sql.Int, meses).query(`
+      SELECT FORMAT(dFechaLiberacionRealOPT, 'yyyy-MM') AS mes,
+             CASE iIdEmpresa WHEN 1 THEN 'ALA' WHEN 10 THEN 'LARMEX' ELSE 'UDAT' END AS empresa,
+             COUNT(*) AS total,
+             SUM(CASE WHEN sEstatus = 'Liberado' THEN 1 ELSE 0 END) AS liberados,
+             SUM(CASE WHEN sEstatus = 'Baja' THEN 1 ELSE 0 END) AS bajas,
+             SUM(CASE WHEN sModuloRemedial IS NOT NULL AND sModuloRemedial <> '' AND sModuloRemedial <> 'No aplica' THEN 1 ELSE 0 END) AS remediales,
+             ROUND(AVG(CASE WHEN fSatisfaccionAlumnoFinal > 0 THEN fSatisfaccionAlumnoFinal END) * 100, 1) AS satisfaccionProm,
+             ROUND(AVG(CASE WHEN sCalificacionLiberacion IS NOT NULL AND sCalificacionLiberacion <> ''
+               THEN TRY_CAST(sCalificacionLiberacion AS FLOAT) END), 1) AS califLiberacionProm
+      FROM dbo.OperacionesUDAT
+      WHERE dFechaLiberacionRealOPT >= DATEADD(MONTH, -@meses, GETDATE())
+        AND dFechaEgresoUDATReal IS NOT NULL AND dFechaEgresoUDATReal > '1901-01-01'
+      GROUP BY FORMAT(dFechaLiberacionRealOPT, 'yyyy-MM'),
+               CASE iIdEmpresa WHEN 1 THEN 'ALA' WHEN 10 THEN 'LARMEX' ELSE 'UDAT' END
+      ORDER BY mes DESC, empresa`);
+
+    // 2. Cumplimiento registro KM/H — only for liberados, by month
+    let kmData = [];
+    if (poolUDAT) {
+      try {
+        const libRes = await pool.request().input('meses', sql.Int, meses).query(`
+          SELECT sPerfil AS Matricula, iIdEmpresa,
+                 FORMAT(dFechaLiberacionRealOPT, 'yyyy-MM') AS mesLib,
+                 sUnidadNegocio
+          FROM dbo.OperacionesUDAT
+          WHERE dFechaLiberacionRealOPT >= DATEADD(MONTH, -@meses, GETDATE())
+            AND dFechaEgresoUDATReal IS NOT NULL AND dFechaEgresoUDATReal > '1901-01-01'
+            AND sEstatus = 'Liberado'
+            AND (dFechaEgresoUDATReal < DATEADD(DAY, -7, GETDATE()) OR dFechaLiberacionRealOPT IS NOT NULL)`);
+
+        const mats = libRes.recordset.map(r => r.Matricula).filter(Boolean);
+        if (mats.length > 0) {
+          const matList = mats.map(m => `'${m.replace(/'/g, "''")}'`).join(',');
+          const opRes = await poolUDAT.request().query(
+            `SELECT OperadorId, Matricula FROM dbo.Operador WHERE Matricula IN (${matList}) AND Eliminado = 0`);
+          const matToOpId = {};
+          for (const r of opRes.recordset) matToOpId[r.Matricula] = r.OperadorId;
+
+          const opIds = Object.values(matToOpId);
+          if (opIds.length > 0) {
+            const practRes = await poolUDAT.request().query(`
+              SELECT t.OperadorId, t.TotalKm, t.TotalMin,
+                r.NombreUnidadNegocio AS UN, r.UnidadOperativa AS UO, r.EmpresaId AS EmpId
+              FROM (
+                SELECT OperadorId,
+                  SUM(ISNULL(KilometrajeFinal,0) - ISNULL(KilometrajeInicial,0)) AS TotalKm,
+                  SUM(DATEDIFF(MINUTE, FechaHoraInicio, FechaHoraFin)) AS TotalMin,
+                  MAX(PracticaTractorOPTId) AS LastId
+                FROM dbo.PracticaTractorOPT
+                WHERE OperadorId IN (${opIds.join(',')}) AND (Eliminado = 0 OR Eliminado IS NULL)
+                GROUP BY OperadorId
+              ) t
+              INNER JOIN dbo.PracticaTractorOPT r ON r.PracticaTractorOPTId = t.LastId`);
+            const opIdToData = {};
+            for (const r of practRes.recordset) opIdToData[r.OperadorId] = r;
+
+            const opIdToMat = {};
+            for (const [mat, opId] of Object.entries(matToOpId)) opIdToMat[opId] = mat;
+
+            const libMap = {};
+            for (const r of libRes.recordset) libMap[r.Matricula] = r;
+
+            const mesCumplimiento = {};
+            for (const [opId, d] of Object.entries(opIdToData)) {
+              const mat = opIdToMat[opId];
+              if (!mat || !libMap[mat]) continue;
+              const lib = libMap[mat];
+              const mes = lib.mesLib;
+              const empresa = lib.iIdEmpresa === 1 ? 'ALA' : lib.iIdEmpresa === 10 ? 'LARMEX' : 'UDAT';
+              const meta = findMeta(d.EmpId, d.UN, d.UO);
+              const metaKm = meta ? meta.metaKm : (lib.iIdEmpresa === 10 ? 16200 : null);
+              const totalKm = Math.max(0, d.TotalKm || 0);
+              const conRegistro = totalKm > 0;
+              const cumpleMeta = metaKm ? totalKm >= metaKm : false;
+
+              const key = `${mes}|${empresa}`;
+              if (!mesCumplimiento[key]) mesCumplimiento[key] = { mes, empresa, totalAlumnos: 0, conRegistro: 0, cumpleMeta: 0, sumaKm: 0, sumaMetaKm: 0 };
+              mesCumplimiento[key].totalAlumnos++;
+              if (conRegistro) mesCumplimiento[key].conRegistro++;
+              if (cumpleMeta) mesCumplimiento[key].cumpleMeta++;
+              mesCumplimiento[key].sumaKm += totalKm;
+              if (metaKm) mesCumplimiento[key].sumaMetaKm += metaKm;
+            }
+            kmData = Object.values(mesCumplimiento);
+          }
+        }
+      } catch (e) { console.log('Warn: historico km load:', e.message); }
+    }
+
+    // 3. Evaluaciones semanales promedio by month (from encargado responses)
+    let evalData = [];
+    try {
+      const alumnoQRes = await pool.request().query(`
+        SELECT p.PreguntaId FROM dbo.FormPreguntas p WHERE p.TipoRespuesta='alumno'`);
+      const pregIds = alumnoQRes.recordset.map(q => q.PreguntaId);
+      if (pregIds.length > 0) {
+        const evalRes = await pool.request().query(`
+          SELECT rv2.RespuestaId, rv2.Valor AS AlumnoVal, r.FechaEnvio
+          FROM dbo.FormRespuestaValores rv2
+          JOIN dbo.FormRespuestas r ON r.RespuestaId=rv2.RespuestaId
+          WHERE rv2.PreguntaId IN (${pregIds.join(',')})
+            AND EXISTS (
+              SELECT 1 FROM dbo.PortalFormularios pf
+              JOIN dbo.Portales p ON p.PortalId=pf.PortalId
+              WHERE pf.FormularioId=r.FormularioId
+                AND NOT EXISTS (SELECT 1 FROM dbo.PortalCalendario c WHERE c.PortalId=p.PortalId)
+            )`);
+
+        const respToMat = {};
+        for (const row of evalRes.recordset) {
+          try {
+            const parsed = JSON.parse(row.AlumnoVal);
+            if (parsed.matricula) respToMat[row.RespuestaId] = { mat: parsed.matricula, fecha: row.FechaEnvio };
+          } catch {}
+        }
+
+        const respIds = Object.keys(respToMat).map(Number);
+        if (respIds.length > 0) {
+          const valRes = await pool.request().query(`
+            SELECT rv.RespuestaId, rv.Valor, p.TipoRespuesta, s.Orden AS SeccionOrden
+            FROM dbo.FormRespuestaValores rv
+            JOIN dbo.FormPreguntas p ON p.PreguntaId=rv.PreguntaId
+            JOIN dbo.FormSecciones s ON s.SeccionId=p.SeccionId
+            WHERE rv.RespuestaId IN (${respIds.join(',')})
+              AND p.TipoRespuesta='escala' AND s.Orden >= 2`);
+
+          const matEmpRes = await pool.request().query(`
+            SELECT sPerfil, CASE iIdEmpresa WHEN 1 THEN 'ALA' WHEN 10 THEN 'LARMEX' ELSE 'UDAT' END AS Empresa
+            FROM dbo.OperacionesUDAT
+            WHERE dFechaEgresoUDATReal IS NOT NULL AND dFechaEgresoUDATReal > '1901-01-01'`);
+          const matToEmp = {};
+          for (const r of matEmpRes.recordset) matToEmp[r.sPerfil] = r.Empresa;
+
+          const respCalif = {};
+          for (const v of valRes.recordset) {
+            if (!respCalif[v.RespuestaId]) respCalif[v.RespuestaId] = { suma: 0, count: 0 };
+            const num = parseFloat(v.Valor);
+            if (!isNaN(num)) { respCalif[v.RespuestaId].suma += num; respCalif[v.RespuestaId].count++; }
+          }
+
+          const mesEvalMap = {};
+          for (const [rid, data] of Object.entries(respCalif)) {
+            const info = respToMat[Number(rid)];
+            if (!info || data.count === 0) continue;
+            const mes = info.fecha ? new Date(info.fecha).toISOString().slice(0, 7) : null;
+            if (!mes) continue;
+            const empresa = matToEmp[info.mat] || 'UDAT';
+            const calif = Math.round(data.suma / data.count);
+            const key = `${mes}|${empresa}`;
+            if (!mesEvalMap[key]) mesEvalMap[key] = { mes, empresa, suma: 0, count: 0 };
+            mesEvalMap[key].suma += calif;
+            mesEvalMap[key].count++;
+          }
+          evalData = Object.values(mesEvalMap).map(d => ({
+            mes: d.mes, empresa: d.empresa,
+            promedioEval: Math.round(d.suma / d.count),
+            totalEvals: d.count,
+          }));
+        }
+      }
+    } catch (e) { console.log('Warn: historico evals load:', e.message); }
+
+    // 4. Encuestas de satisfacción cumplimiento by month
+    let encuestaData = [];
+    try {
+      const calRes = await pool.request().query(`
+        SELECT c.FormularioId, c.SemanaInicio, c.DiasActiva, c.PortalId
+        FROM dbo.PortalCalendario c
+        JOIN dbo.Portales p ON p.PortalId=c.PortalId`);
+      const reglas = calRes.recordset;
+
+      if (reglas.length > 0) {
+        const formIds = [...new Set(reglas.map(r => r.FormularioId))];
+        const alumnoQRes2 = await pool.request().query(`
+          SELECT p.PreguntaId FROM dbo.FormPreguntas p WHERE p.TipoRespuesta='alumno'`);
+        const aPregIds = alumnoQRes2.recordset.map(q => q.PreguntaId);
+
+        const respRes = await pool.request().query(`
+          SELECT r.RespuestaId, r.FormularioId, r.FechaEnvio,
+                 rv.Valor AS AlumnoValor
+          FROM dbo.FormRespuestas r
+          LEFT JOIN dbo.FormRespuestaValores rv ON rv.RespuestaId=r.RespuestaId
+            AND rv.PreguntaId IN (${aPregIds.length ? aPregIds.join(',') : '0'})
+          WHERE r.FormularioId IN (${formIds.join(',')})`);
+
+        const alumRes = await pool.request().query(`
+          SELECT sPerfil AS Matricula, dFechaEgresoUDATReal AS FechaEgreso,
+                 CASE iIdEmpresa WHEN 1 THEN 'ALA' WHEN 10 THEN 'LARMEX' ELSE 'UDAT' END AS Empresa,
+                 FORMAT(dFechaLiberacionRealOPT, 'yyyy-MM') AS mesLib
+          FROM dbo.OperacionesUDAT
+          WHERE dFechaEgresoUDATReal IS NOT NULL AND dFechaEgresoUDATReal > '1901-01-01'
+            AND sEstatus = 'Liberado'`);
+
+        const respPorAlumno = {};
+        for (const r of respRes.recordset) {
+          let matricula = null;
+          if (r.AlumnoValor) {
+            try { const p = JSON.parse(r.AlumnoValor); matricula = p.matricula; } catch {}
+          }
+          if (!matricula) continue;
+          if (!respPorAlumno[matricula]) respPorAlumno[matricula] = {};
+          if (!respPorAlumno[matricula][r.FormularioId]) respPorAlumno[matricula][r.FormularioId] = [];
+          respPorAlumno[matricula][r.FormularioId].push(r.FechaEnvio);
+        }
+
+        const mesEncMap = {};
+        for (const al of alumRes.recordset) {
+          if (!al.mesLib) continue;
+          const fechaEgreso = new Date(al.FechaEgreso);
+          let totalEnc = 0, compEnc = 0;
+          for (const r of reglas) {
+            totalEnc++;
+            const resps = (respPorAlumno[al.Matricula] || {})[r.FormularioId] || [];
+            if (resps.length > 0) compEnc++;
+          }
+          if (totalEnc === 0) continue;
+          const key = `${al.mesLib}|${al.Empresa}`;
+          if (!mesEncMap[key]) mesEncMap[key] = { mes: al.mesLib, empresa: al.Empresa, sumaComp: 0, sumaTotal: 0, alumnos: 0 };
+          mesEncMap[key].sumaComp += compEnc;
+          mesEncMap[key].sumaTotal += totalEnc;
+          mesEncMap[key].alumnos++;
+        }
+        encuestaData = Object.values(mesEncMap).map(d => ({
+          mes: d.mes, empresa: d.empresa,
+          pctCumplimiento: d.sumaTotal > 0 ? Math.round(d.sumaComp / d.sumaTotal * 100 * 10) / 10 : 0,
+          alumnos: d.alumnos,
+        }));
+      }
+    } catch (e) { console.log('Warn: historico encuestas load:', e.message); }
+
+    res.json({
+      resumen: mainRes.recordset,
+      kmRegistro: kmData,
+      evaluaciones: evalData,
+      encuestas: encuestaData,
+    });
+  } catch (err) { console.log('ERR historico:', err); res.status(500).json({ error: err.message }); }
+});
+
 // GET /api/seguimiento-opt/:matricula/evaluaciones — evaluaciones de encargados + respuestas propias
 app.get('/api/seguimiento-opt/:matricula/evaluaciones', autenticar, async (req, res) => {
   try {
