@@ -6321,18 +6321,27 @@ app.get('/api/seguimiento-opt/historico', autenticar, async (req, res) => {
     const meses = parseInt(req.query.meses) || 12;
 
     // 1. Main aggregates from OperacionesUDAT grouped by month & empresa
-    const mainRes = await pool.request().input('meses', sql.Int, meses).query(`
+    const anio = req.query.anio ? parseInt(req.query.anio) : null;
+    const mes = req.query.mes ? parseInt(req.query.mes) : null;
+    let dateFilter = `dFechaLiberacionRealOPT >= DATEADD(MONTH, -${meses}, GETDATE())`;
+    if (anio && mes) {
+      dateFilter = `FORMAT(dFechaLiberacionRealOPT, 'yyyy-MM') = '${anio}-${String(mes).padStart(2, '0')}'`;
+    } else if (anio) {
+      dateFilter = `YEAR(dFechaLiberacionRealOPT) = ${anio}`;
+    }
+    const mainRes = await pool.request().query(`
       SELECT FORMAT(dFechaLiberacionRealOPT, 'yyyy-MM') AS mes,
              CASE iIdEmpresa WHEN 1 THEN 'ALA' WHEN 10 THEN 'LARMEX' ELSE 'UDAT' END AS empresa,
              COUNT(*) AS total,
              SUM(CASE WHEN sEstatus = 'Liberado' THEN 1 ELSE 0 END) AS liberados,
              SUM(CASE WHEN sEstatus = 'Baja' THEN 1 ELSE 0 END) AS bajas,
+             SUM(CASE WHEN sEstatus = 'Baja' AND sEtapa = 'OPT' THEN 1 ELSE 0 END) AS bajasOPT,
              SUM(CASE WHEN sModuloRemedial IS NOT NULL AND sModuloRemedial <> '' AND sModuloRemedial <> 'No aplica' THEN 1 ELSE 0 END) AS remediales,
              ROUND(AVG(CASE WHEN fSatisfaccionAlumnoFinal > 0 THEN fSatisfaccionAlumnoFinal END) * 100, 1) AS satisfaccionProm,
              ROUND(AVG(CASE WHEN sCalificacionLiberacion IS NOT NULL AND sCalificacionLiberacion <> ''
                THEN TRY_CAST(sCalificacionLiberacion AS FLOAT) END), 1) AS califLiberacionProm
       FROM dbo.OperacionesUDAT
-      WHERE dFechaLiberacionRealOPT >= DATEADD(MONTH, -@meses, GETDATE())
+      WHERE ${dateFilter}
         AND dFechaEgresoUDATReal IS NOT NULL AND dFechaEgresoUDATReal > '1901-01-01'
       GROUP BY FORMAT(dFechaLiberacionRealOPT, 'yyyy-MM'),
                CASE iIdEmpresa WHEN 1 THEN 'ALA' WHEN 10 THEN 'LARMEX' ELSE 'UDAT' END
@@ -6342,15 +6351,14 @@ app.get('/api/seguimiento-opt/historico', autenticar, async (req, res) => {
     let kmData = [];
     if (poolUDAT) {
       try {
-        const libRes = await pool.request().input('meses', sql.Int, meses).query(`
+        const libRes = await pool.request().query(`
           SELECT sPerfil AS Matricula, iIdEmpresa,
                  FORMAT(dFechaLiberacionRealOPT, 'yyyy-MM') AS mesLib,
                  sUnidadNegocio
           FROM dbo.OperacionesUDAT
-          WHERE dFechaLiberacionRealOPT >= DATEADD(MONTH, -@meses, GETDATE())
+          WHERE ${dateFilter}
             AND dFechaEgresoUDATReal IS NOT NULL AND dFechaEgresoUDATReal > '1901-01-01'
-            AND sEstatus = 'Liberado'
-            AND (dFechaEgresoUDATReal < DATEADD(DAY, -7, GETDATE()) OR dFechaLiberacionRealOPT IS NOT NULL)`);
+            AND sEstatus = 'Liberado'`);
 
         const mats = libRes.recordset.map(r => r.Matricula).filter(Boolean);
         if (mats.length > 0) {
