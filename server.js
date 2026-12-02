@@ -10410,7 +10410,7 @@ app.get('/api/cincos/dashboard/:proyectoId', autenticar, async (req, res) => {
       JOIN CincoS_Terminales t ON a.TerminalId = t.TerminalId
       LEFT JOIN CincoS_Elementos e ON e.AreaId = a.AreaId
       LEFT JOIN CincoS_Acciones ac ON ac.ElementoId = e.ElementoId
-      WHERE t.ProyectoId = @pid AND a.Activo=1 AND a.Champion IS NOT NULL
+      WHERE t.ProyectoId = @pid AND a.Activo=1 AND ISNULL(a.Champion, '') != ''
       GROUP BY a.Champion, a.ChampionId
       ORDER BY CASE WHEN SUM(CASE WHEN ac.AccionId IS NOT NULL THEN 1 ELSE 0 END) = 0 THEN 0
         ELSE SUM(CASE WHEN ac.Estatus='completado' THEN 1 ELSE 0 END) * 100 / SUM(CASE WHEN ac.AccionId IS NOT NULL THEN 1 ELSE 0 END) END DESC,
