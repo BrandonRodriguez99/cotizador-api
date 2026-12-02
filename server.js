@@ -10420,6 +10420,30 @@ app.get('/api/cincos/dashboard/:proyectoId', autenticar, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// ── Ranking 5S (global, sin filtro de champion) ──
+app.get('/api/cincos/ranking/:proyectoId', autenticar, async (req, res) => {
+  try {
+    if (!ensurePool(res)) return;
+    const pid = parseInt(req.params.proyectoId);
+    const r = await pool.request().input('pid', sql.Int, pid).query(`
+      SELECT a.Champion, a.ChampionId,
+        COUNT(DISTINCT e.ElementoId) AS elementos,
+        SUM(CASE WHEN ac.AccionId IS NOT NULL THEN 1 ELSE 0 END) AS total,
+        SUM(CASE WHEN ac.Estatus='completado' THEN 1 ELSE 0 END) AS done
+      FROM CincoS_Areas a
+      JOIN CincoS_Terminales t ON a.TerminalId = t.TerminalId
+      LEFT JOIN CincoS_Elementos e ON e.AreaId = a.AreaId
+      LEFT JOIN CincoS_Acciones ac ON ac.ElementoId = e.ElementoId
+      WHERE t.ProyectoId = @pid AND a.Activo=1 AND ISNULL(a.Champion, '') != ''
+      GROUP BY a.Champion, a.ChampionId
+      ORDER BY CASE WHEN SUM(CASE WHEN ac.AccionId IS NOT NULL THEN 1 ELSE 0 END) = 0 THEN 0
+        ELSE SUM(CASE WHEN ac.Estatus='completado' THEN 1 ELSE 0 END) * 100 / SUM(CASE WHEN ac.AccionId IS NOT NULL THEN 1 ELSE 0 END) END DESC,
+        SUM(CASE WHEN ac.Estatus='completado' THEN 1 ELSE 0 END) DESC
+    `);
+    res.json(r.recordset);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // ── Upload foto 5S ──
 app.post('/api/upload/foto-5s', autenticar, async (req, res) => {
   try {
