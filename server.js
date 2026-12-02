@@ -10402,7 +10402,21 @@ app.get('/api/cincos/dashboard/:proyectoId', autenticar, async (req, res) => {
       GROUP BY a.AreaId, a.Nombre, t.Nombre, t.TerminalId, a.Champion, a.ChampionId
       ORDER BY t.Nombre, a.Nombre
     `);
-    res.json({ resumen: r.recordset[0], porArea: r2.recordset });
+    const r3 = await pool.request().input('pid', sql.Int, pid).query(`
+      SELECT TOP 3 a.Champion, a.ChampionId,
+        SUM(CASE WHEN ac.AccionId IS NOT NULL THEN 1 ELSE 0 END) AS total,
+        SUM(CASE WHEN ac.Estatus='completado' THEN 1 ELSE 0 END) AS done
+      FROM CincoS_Areas a
+      JOIN CincoS_Terminales t ON a.TerminalId = t.TerminalId
+      LEFT JOIN CincoS_Elementos e ON e.AreaId = a.AreaId
+      LEFT JOIN CincoS_Acciones ac ON ac.ElementoId = e.ElementoId
+      WHERE t.ProyectoId = @pid AND a.Activo=1 AND a.Champion IS NOT NULL
+      GROUP BY a.Champion, a.ChampionId
+      ORDER BY CASE WHEN SUM(CASE WHEN ac.AccionId IS NOT NULL THEN 1 ELSE 0 END) = 0 THEN 0
+        ELSE SUM(CASE WHEN ac.Estatus='completado' THEN 1 ELSE 0 END) * 100 / SUM(CASE WHEN ac.AccionId IS NOT NULL THEN 1 ELSE 0 END) END DESC,
+        SUM(CASE WHEN ac.Estatus='completado' THEN 1 ELSE 0 END) DESC
+    `);
+    res.json({ resumen: r.recordset[0], porArea: r2.recordset, ranking: r3.recordset });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
