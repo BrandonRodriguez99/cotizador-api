@@ -9990,11 +9990,20 @@ app.get('/api/cincos/proyectos/:id', autenticar, async (req, res) => {
 app.get('/api/cincos/proyectos/:id/areas', autenticar, async (req, res) => {
   try {
     if (!ensurePool(res)) return;
-    const r = await pool.request().input('id', sql.Int, parseInt(req.params.id))
+    const userId = req.usuario.id;
+    const rol = (req.usuario.rol || '').toLowerCase();
+    const esAdmin = ['admin', 'administrador', 'lean'].includes(rol);
+    const request = pool.request().input('id', sql.Int, parseInt(req.params.id));
+    let where = 't.ProyectoId = @id AND a.Activo=1 AND t.Activo=1';
+    if (!esAdmin) {
+      where += ' AND a.ChampionId = @uid';
+      request.input('uid', sql.Int, userId);
+    }
+    const r = await request
       .query(`SELECT a.AreaId, a.Nombre AS Area, a.Champion, a.ChampionId, t.Nombre AS Terminal, t.TerminalId
               FROM CincoS_Areas a
               JOIN CincoS_Terminales t ON a.TerminalId = t.TerminalId
-              WHERE t.ProyectoId = @id AND a.Activo=1 AND t.Activo=1
+              WHERE ${where}
               ORDER BY t.Nombre, a.Nombre`);
     res.json(r.recordset);
   } catch (e) { res.status(500).json({ error: e.message }); }
@@ -10152,18 +10161,26 @@ app.get('/api/cincos/elementos', autenticar, async (req, res) => {
   try {
     if (!ensurePool(res)) return;
     const { areaId, proyectoId } = req.query;
+    const userId = req.usuario.id;
+    const rol = (req.usuario.rol || '').toLowerCase();
+    const esAdmin = ['admin', 'administrador', 'lean'].includes(rol);
     let q = `SELECT e.*, a.Nombre AS Area, t.Nombre AS Terminal
              FROM CincoS_Elementos e
              JOIN CincoS_Areas a ON e.AreaId = a.AreaId
              JOIN CincoS_Terminales t ON a.TerminalId = t.TerminalId`;
+    const championFilter = esAdmin ? '' : ' AND a.ChampionId = @uid';
     if (areaId) {
-      q += ` WHERE e.AreaId = @areaId`;
-      const r = await pool.request().input('areaId', sql.Int, parseInt(areaId)).query(q + ' ORDER BY e.FechaRegistro DESC');
+      q += ` WHERE e.AreaId = @areaId` + championFilter;
+      const request = pool.request().input('areaId', sql.Int, parseInt(areaId));
+      if (!esAdmin) request.input('uid', sql.Int, userId);
+      const r = await request.query(q + ' ORDER BY e.FechaRegistro DESC');
       return res.json(r.recordset);
     }
     if (proyectoId) {
-      q += ` WHERE t.ProyectoId = @pid`;
-      const r = await pool.request().input('pid', sql.Int, parseInt(proyectoId)).query(q + ' ORDER BY e.FechaRegistro DESC');
+      q += ` WHERE t.ProyectoId = @pid` + championFilter;
+      const request = pool.request().input('pid', sql.Int, parseInt(proyectoId));
+      if (!esAdmin) request.input('uid', sql.Int, userId);
+      const r = await request.query(q + ' ORDER BY e.FechaRegistro DESC');
       return res.json(r.recordset);
     }
     res.json([]);
@@ -10295,6 +10312,9 @@ app.get('/api/cincos/acciones', autenticar, async (req, res) => {
   try {
     if (!ensurePool(res)) return;
     const { proyectoId, tipo, estatus } = req.query;
+    const userId = req.usuario.id;
+    const rol = (req.usuario.rol || '').toLowerCase();
+    const esAdmin = ['admin', 'administrador', 'lean'].includes(rol);
     let q = `SELECT ac.*, e.Nombre AS Elemento, e.Foto, e.Cantidad, e.Clasificacion, e.FrecuenciaUso, e.Estado AS EstadoElemento,
                     a.Nombre AS Area, a.AreaId, a.Champion, t.Nombre AS Terminal
              FROM CincoS_Acciones ac
@@ -10303,6 +10323,7 @@ app.get('/api/cincos/acciones', autenticar, async (req, res) => {
              JOIN CincoS_Terminales t ON a.TerminalId = t.TerminalId
              WHERE t.ProyectoId = @pid`;
     const request = pool.request().input('pid', sql.Int, parseInt(proyectoId));
+    if (!esAdmin) { q += ` AND a.ChampionId = @uid`; request.input('uid', sql.Int, userId); }
     if (tipo) { q += ` AND ac.Tipo = @tipo`; request.input('tipo', sql.VarChar, tipo); }
     if (estatus) { q += ` AND ac.Estatus = @estatus`; request.input('estatus', sql.VarChar, estatus); }
     q += ` ORDER BY CASE ac.Estatus WHEN 'pendiente' THEN 0 WHEN 'en_proceso' THEN 1 ELSE 2 END, ac.AccionId DESC`;
@@ -10346,19 +10367,25 @@ app.get('/api/cincos/dashboard/:proyectoId', autenticar, async (req, res) => {
   try {
     if (!ensurePool(res)) return;
     const pid = parseInt(req.params.proyectoId);
+    const userId = req.usuario.id;
+    const rol = (req.usuario.rol || '').toLowerCase();
+    const esAdmin = ['admin', 'administrador', 'lean'].includes(rol);
+    const cf = esAdmin ? '' : ' AND a.ChampionId=@uid';
     const request = pool.request().input('pid', sql.Int, pid);
+    if (!esAdmin) request.input('uid', sql.Int, userId);
     const r = await request.query(`
       SELECT
-        (SELECT COUNT(*) FROM CincoS_Acciones ac JOIN CincoS_Elementos e ON ac.ElementoId=e.ElementoId JOIN CincoS_Areas a ON e.AreaId=a.AreaId JOIN CincoS_Terminales t ON a.TerminalId=t.TerminalId WHERE t.ProyectoId=@pid AND ac.Tipo='eliminar') AS totalEliminar,
-        (SELECT COUNT(*) FROM CincoS_Acciones ac JOIN CincoS_Elementos e ON ac.ElementoId=e.ElementoId JOIN CincoS_Areas a ON e.AreaId=a.AreaId JOIN CincoS_Terminales t ON a.TerminalId=t.TerminalId WHERE t.ProyectoId=@pid AND ac.Tipo='eliminar' AND ac.Estatus='completado') AS completadosEliminar,
-        (SELECT COUNT(*) FROM CincoS_Acciones ac JOIN CincoS_Elementos e ON ac.ElementoId=e.ElementoId JOIN CincoS_Areas a ON e.AreaId=a.AreaId JOIN CincoS_Terminales t ON a.TerminalId=t.TerminalId WHERE t.ProyectoId=@pid AND ac.Tipo='reparar') AS totalReparar,
-        (SELECT COUNT(*) FROM CincoS_Acciones ac JOIN CincoS_Elementos e ON ac.ElementoId=e.ElementoId JOIN CincoS_Areas a ON e.AreaId=a.AreaId JOIN CincoS_Terminales t ON a.TerminalId=t.TerminalId WHERE t.ProyectoId=@pid AND ac.Tipo='reparar' AND ac.Estatus='completado') AS completadosReparar,
-        (SELECT COUNT(*) FROM CincoS_Acciones ac JOIN CincoS_Elementos e ON ac.ElementoId=e.ElementoId JOIN CincoS_Areas a ON e.AreaId=a.AreaId JOIN CincoS_Terminales t ON a.TerminalId=t.TerminalId WHERE t.ProyectoId=@pid AND ac.Tipo='red_tag') AS totalRedTag,
-        (SELECT COUNT(*) FROM CincoS_Acciones ac JOIN CincoS_Elementos e ON ac.ElementoId=e.ElementoId JOIN CincoS_Areas a ON e.AreaId=a.AreaId JOIN CincoS_Terminales t ON a.TerminalId=t.TerminalId WHERE t.ProyectoId=@pid AND ac.Tipo='red_tag' AND ac.Estatus='completado') AS completadosRedTag,
-        (SELECT COUNT(*) FROM CincoS_Elementos e JOIN CincoS_Areas a ON e.AreaId=a.AreaId JOIN CincoS_Terminales t ON a.TerminalId=t.TerminalId WHERE t.ProyectoId=@pid) AS totalElementos
+        (SELECT COUNT(*) FROM CincoS_Acciones ac JOIN CincoS_Elementos e ON ac.ElementoId=e.ElementoId JOIN CincoS_Areas a ON e.AreaId=a.AreaId JOIN CincoS_Terminales t ON a.TerminalId=t.TerminalId WHERE t.ProyectoId=@pid${cf} AND ac.Tipo='eliminar') AS totalEliminar,
+        (SELECT COUNT(*) FROM CincoS_Acciones ac JOIN CincoS_Elementos e ON ac.ElementoId=e.ElementoId JOIN CincoS_Areas a ON e.AreaId=a.AreaId JOIN CincoS_Terminales t ON a.TerminalId=t.TerminalId WHERE t.ProyectoId=@pid${cf} AND ac.Tipo='eliminar' AND ac.Estatus='completado') AS completadosEliminar,
+        (SELECT COUNT(*) FROM CincoS_Acciones ac JOIN CincoS_Elementos e ON ac.ElementoId=e.ElementoId JOIN CincoS_Areas a ON e.AreaId=a.AreaId JOIN CincoS_Terminales t ON a.TerminalId=t.TerminalId WHERE t.ProyectoId=@pid${cf} AND ac.Tipo='reparar') AS totalReparar,
+        (SELECT COUNT(*) FROM CincoS_Acciones ac JOIN CincoS_Elementos e ON ac.ElementoId=e.ElementoId JOIN CincoS_Areas a ON e.AreaId=a.AreaId JOIN CincoS_Terminales t ON a.TerminalId=t.TerminalId WHERE t.ProyectoId=@pid${cf} AND ac.Tipo='reparar' AND ac.Estatus='completado') AS completadosReparar,
+        (SELECT COUNT(*) FROM CincoS_Acciones ac JOIN CincoS_Elementos e ON ac.ElementoId=e.ElementoId JOIN CincoS_Areas a ON e.AreaId=a.AreaId JOIN CincoS_Terminales t ON a.TerminalId=t.TerminalId WHERE t.ProyectoId=@pid${cf} AND ac.Tipo='red_tag') AS totalRedTag,
+        (SELECT COUNT(*) FROM CincoS_Acciones ac JOIN CincoS_Elementos e ON ac.ElementoId=e.ElementoId JOIN CincoS_Areas a ON e.AreaId=a.AreaId JOIN CincoS_Terminales t ON a.TerminalId=t.TerminalId WHERE t.ProyectoId=@pid${cf} AND ac.Tipo='red_tag' AND ac.Estatus='completado') AS completadosRedTag,
+        (SELECT COUNT(*) FROM CincoS_Elementos e JOIN CincoS_Areas a ON e.AreaId=a.AreaId JOIN CincoS_Terminales t ON a.TerminalId=t.TerminalId WHERE t.ProyectoId=@pid${cf}) AS totalElementos
     `);
-    // KPIs por área
-    const r2 = await pool.request().input('pid', sql.Int, pid).query(`
+    const r2req = pool.request().input('pid', sql.Int, pid);
+    if (!esAdmin) r2req.input('uid', sql.Int, userId);
+    const r2 = await r2req.query(`
       SELECT a.AreaId, a.Nombre AS Area, t.Nombre AS Terminal, t.TerminalId, a.Champion, a.ChampionId,
         COUNT(DISTINCT e.ElementoId) AS elementos,
         SUM(CASE WHEN ac.Tipo='eliminar' THEN 1 ELSE 0 END) AS eliminar,
@@ -10371,7 +10398,7 @@ app.get('/api/cincos/dashboard/:proyectoId', autenticar, async (req, res) => {
       JOIN CincoS_Terminales t ON a.TerminalId = t.TerminalId
       LEFT JOIN CincoS_Elementos e ON e.AreaId = a.AreaId
       LEFT JOIN CincoS_Acciones ac ON ac.ElementoId = e.ElementoId
-      WHERE t.ProyectoId = @pid AND a.Activo=1
+      WHERE t.ProyectoId = @pid AND a.Activo=1${cf}
       GROUP BY a.AreaId, a.Nombre, t.Nombre, t.TerminalId, a.Champion, a.ChampionId
       ORDER BY t.Nombre, a.Nombre
     `);
