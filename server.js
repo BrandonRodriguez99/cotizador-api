@@ -10082,7 +10082,7 @@ app.post('/api/academia/asistencia-qr', async (req, res) => {
               WHERE s.SesionId=@sid`);
     const sesion = rSesion.recordset[0];
     if (!sesion) return res.status(404).json({ error: 'Sesión no encontrada' });
-    const hoy = new Date().toISOString().split('T')[0];
+    const hoy = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Monterrey' });
     const fechaSesion = new Date(sesion.Fecha).toISOString().split('T')[0];
     if (hoy !== fechaSesion) {
       return res.status(400).json({ error: 'La fecha de la sesión no coincide con hoy' });
