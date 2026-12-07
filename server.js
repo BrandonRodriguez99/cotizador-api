@@ -1481,6 +1481,17 @@ sql
               Notas           NVARCHAR(500) NULL
             )
 
+          IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('Dormitorios') AND name='PosX')
+            ALTER TABLE dbo.Dormitorios ADD PosX FLOAT NULL, PosY FLOAT NULL
+
+          IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name='DormitorioPlanos' AND schema_id=SCHEMA_ID('dbo'))
+            CREATE TABLE dbo.DormitorioPlanos (
+              PlanoId         INT IDENTITY(1,1) PRIMARY KEY,
+              Planta          NVARCHAR(20) NOT NULL UNIQUE,
+              ImagenBase64    NVARCHAR(MAX) NOT NULL,
+              FechaActualizado DATETIME NOT NULL DEFAULT GETDATE()
+            )
+
           IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name='DormitorioOcupantes' AND schema_id=SCHEMA_ID('dbo'))
             CREATE TABLE dbo.DormitorioOcupantes (
               OcupanteId      INT IDENTITY(1,1) PRIMARY KEY,
@@ -11132,6 +11143,59 @@ app.post('/api/dormitorios', autenticar, async (req, res) => {
       .input('Notas', sql.NVarChar, Notas || null)
       .query(`INSERT INTO Dormitorios (Codigo, Planta, Tipo, Capacidad, Notas) OUTPUT INSERTED.* VALUES (@Codigo, @Planta, @Tipo, @Capacidad, @Notas)`);
     res.json(recordset[0]);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Guardar/obtener plano de imagen por planta
+app.get('/api/dormitorios/planos', autenticar, async (req, res) => {
+  try {
+    const { recordset } = await pool.request().query(`SELECT Planta, ImagenBase64 FROM DormitorioPlanos`);
+    const planos = {};
+    recordset.forEach(r => { planos[r.Planta] = r.ImagenBase64; });
+    res.json(planos);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.put('/api/dormitorios/planos/:planta', autenticar, async (req, res) => {
+  try {
+    const { imagen } = req.body;
+    if (!imagen) return res.status(400).json({ error: 'Falta imagen' });
+    const planta = req.params.planta;
+    await pool.request()
+      .input('planta', sql.NVarChar, planta)
+      .input('imagen', sql.NVarChar, imagen)
+      .query(`
+        IF EXISTS (SELECT 1 FROM DormitorioPlanos WHERE Planta=@planta)
+          UPDATE DormitorioPlanos SET ImagenBase64=@imagen, FechaActualizado=GETDATE() WHERE Planta=@planta
+        ELSE
+          INSERT INTO DormitorioPlanos (Planta, ImagenBase64) VALUES (@planta, @imagen)
+      `);
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.delete('/api/dormitorios/planos/:planta', autenticar, async (req, res) => {
+  try {
+    await pool.request()
+      .input('planta', sql.NVarChar, req.params.planta)
+      .query(`DELETE FROM DormitorioPlanos WHERE Planta=@planta`);
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Guardar posiciones de habitaciones en batch
+app.put('/api/dormitorios/posiciones', autenticar, async (req, res) => {
+  try {
+    const { posiciones } = req.body;
+    if (!Array.isArray(posiciones)) return res.status(400).json({ error: 'posiciones debe ser un array' });
+    for (const p of posiciones) {
+      await pool.request()
+        .input('id', sql.Int, p.DormitorioId)
+        .input('posX', sql.Float, p.PosX)
+        .input('posY', sql.Float, p.PosY)
+        .query(`UPDATE Dormitorios SET PosX=@posX, PosY=@posY WHERE DormitorioId=@id`);
+    }
+    res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
