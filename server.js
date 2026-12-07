@@ -1520,20 +1520,17 @@ sql
           IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('PlanesEstancia') AND name='DuracionDias')
             ALTER TABLE dbo.PlanesEstancia ADD DuracionDias INT NOT NULL DEFAULT 0
 
-          IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('PlanesEstancia') AND name='TipoAplicable')
-            ALTER TABLE dbo.PlanesEstancia ADD TipoAplicable NVARCHAR(20) NOT NULL DEFAULT 'Todos'
-
           -- Seed planes por defecto
           IF NOT EXISTS (SELECT 1 FROM PlanesEstancia)
           BEGIN
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias, TipoAplicable) VALUES ('1 día', 0, 1, 'Todos')
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias, TipoAplicable) VALUES ('2 días', 0, 2, 'Todos')
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias, TipoAplicable) VALUES ('3 días', 0, 3, 'Todos')
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias, TipoAplicable) VALUES ('5 días', 0, 5, 'Todos')
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias, TipoAplicable) VALUES ('1 semana', 1, 7, 'Todos')
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias, TipoAplicable) VALUES ('2 semanas', 2, 14, 'Todos')
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias, TipoAplicable) VALUES ('3 semanas', 3, 21, 'Todos')
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias, TipoAplicable) VALUES ('5 semanas', 5, 35, 'Todos')
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES ('1 día', 0, 1)
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES ('2 días', 0, 2)
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES ('3 días', 0, 3)
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES ('5 días', 0, 5)
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES ('1 semana', 1, 7)
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES ('2 semanas', 2, 14)
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES ('3 semanas', 3, 21)
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES ('5 semanas', 5, 35)
           END
 
           -- Columnas de estancia en ocupantes
@@ -11205,7 +11202,7 @@ app.post('/api/dormitorios/planes-estancia', autenticar, async (req, res) => {
       .input('Nombre', sql.NVarChar, Nombre)
       .input('Dias', sql.Int, DuracionDias)
       .input('Sem', sql.Int, semanas)
-      .query(`INSERT INTO PlanesEstancia (Nombre, DuracionDias, DuracionSemanas, TipoAplicable) OUTPUT INSERTED.* VALUES (@Nombre, @Dias, @Sem, 'Todos')`);
+      .query(`INSERT INTO PlanesEstancia (Nombre, DuracionDias, DuracionSemanas) OUTPUT INSERTED.* VALUES (@Nombre, @Dias, @Sem)`);
     res.json(recordset[0]);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
