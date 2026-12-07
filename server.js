@@ -1506,6 +1506,31 @@ sql
               FechaCheckOut   DATETIME NULL,
               Activo          BIT NOT NULL DEFAULT 1
             )
+
+          -- Planes de estancia
+          IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name='PlanesEstancia' AND schema_id=SCHEMA_ID('dbo'))
+            CREATE TABLE dbo.PlanesEstancia (
+              PlanEstanciaId  INT IDENTITY(1,1) PRIMARY KEY,
+              Nombre          NVARCHAR(100) NOT NULL,
+              DuracionSemanas INT NOT NULL,
+              Activo          BIT NOT NULL DEFAULT 1
+            )
+
+          -- Seed planes por defecto
+          IF NOT EXISTS (SELECT 1 FROM PlanesEstancia)
+          BEGIN
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas) VALUES ('1 semana', 1)
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas) VALUES ('2 semanas', 2)
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas) VALUES ('3 semanas', 3)
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas) VALUES ('5 semanas', 5)
+          END
+
+          -- Columnas de estancia en ocupantes
+          IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('DormitorioOcupantes') AND name='PlanEstanciaId')
+            ALTER TABLE dbo.DormitorioOcupantes ADD PlanEstanciaId INT NULL
+
+          IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('DormitorioOcupantes') AND name='FechaFinEstancia')
+            ALTER TABLE dbo.DormitorioOcupantes ADD FechaFinEstancia DATETIME NULL
         `);
         // Verificar numeración correcta: Baja H-01..H-20 (20), Alta H-21..H-46 (26)
         const { recordset: countBH } = await pool.request().query(`SELECT COUNT(*) AS c FROM Dormitorios WHERE Planta='Baja' AND Tipo='Hombres'`);
@@ -11123,6 +11148,87 @@ app.get('/api/dormitorios/estadisticas', autenticar, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// ── Planes de estancia ──
+app.get('/api/dormitorios/planes-estancia', autenticar, async (req, res) => {
+  try {
+    const { recordset } = await pool.request().query(`SELECT * FROM PlanesEstancia WHERE Activo=1 ORDER BY DuracionSemanas`);
+    res.json(recordset);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/dormitorios/planes-estancia', autenticar, async (req, res) => {
+  try {
+    const { Nombre, DuracionSemanas } = req.body;
+    if (!Nombre || !DuracionSemanas) return res.status(400).json({ error: 'Nombre y DuracionSemanas requeridos' });
+    const { recordset } = await pool.request()
+      .input('Nombre', sql.NVarChar, Nombre)
+      .input('Dur', sql.Int, DuracionSemanas)
+      .query(`INSERT INTO PlanesEstancia (Nombre, DuracionSemanas) OUTPUT INSERTED.* VALUES (@Nombre, @Dur)`);
+    res.json(recordset[0]);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.put('/api/dormitorios/planes-estancia/:id', autenticar, async (req, res) => {
+  try {
+    const { Nombre, DuracionSemanas, Activo } = req.body;
+    const rq = pool.request().input('id', sql.Int, req.params.id);
+    const sets = [];
+    if (Nombre !== undefined) { rq.input('Nombre', sql.NVarChar, Nombre); sets.push('Nombre=@Nombre'); }
+    if (DuracionSemanas !== undefined) { rq.input('Dur', sql.Int, DuracionSemanas); sets.push('DuracionSemanas=@Dur'); }
+    if (Activo !== undefined) { rq.input('Activo', sql.Bit, Activo); sets.push('Activo=@Activo'); }
+    if (!sets.length) return res.status(400).json({ error: 'Nada que actualizar' });
+    await rq.query(`UPDATE PlanesEstancia SET ${sets.join(',')} WHERE PlanEstanciaId=@id`);
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.delete('/api/dormitorios/planes-estancia/:id', autenticar, async (req, res) => {
+  try {
+    await pool.request().input('id', sql.Int, req.params.id)
+      .query(`UPDATE PlanesEstancia SET Activo=0 WHERE PlanEstanciaId=@id`);
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── Cronograma de liberación ──
+app.get('/api/dormitorios/cronograma', autenticar, async (req, res) => {
+  try {
+    const fechaBase = req.query.fecha || new Date().toISOString().substring(0, 10);
+    const rq = pool.request().input('fecha', sql.Date, fechaBase);
+    const { recordset } = await rq.query(`
+      SELECT d.DormitorioId, d.Codigo, d.Planta, d.Capacidad, d.Estado,
+        o.OcupanteId, o.Matricula, o.NombreCompleto, o.Empresa,
+        o.FechaCheckIn, o.FechaFinEstancia, o.FechaCheckOut,
+        o.PlanEstanciaId, o.Activo,
+        ISNULL(o.TipoOcupante,'Alumno') AS TipoOcupante,
+        p.Nombre AS PlanNombre, p.DuracionSemanas
+      FROM Dormitorios d
+      LEFT JOIN DormitorioOcupantes o ON o.DormitorioId=d.DormitorioId AND o.Activo=1
+      LEFT JOIN PlanesEstancia p ON p.PlanEstanciaId=o.PlanEstanciaId
+      ORDER BY d.Planta, d.Codigo, o.FechaFinEstancia`);
+
+    const habitaciones = {};
+    recordset.forEach(r => {
+      if (!habitaciones[r.DormitorioId]) {
+        habitaciones[r.DormitorioId] = {
+          DormitorioId: r.DormitorioId, Codigo: r.Codigo, Planta: r.Planta,
+          Capacidad: r.Capacidad, Estado: r.Estado, ocupantes: []
+        };
+      }
+      if (r.OcupanteId) {
+        habitaciones[r.DormitorioId].ocupantes.push({
+          OcupanteId: r.OcupanteId, Matricula: r.Matricula,
+          NombreCompleto: r.NombreCompleto, Empresa: r.Empresa,
+          TipoOcupante: r.TipoOcupante,
+          FechaCheckIn: r.FechaCheckIn, FechaFinEstancia: r.FechaFinEstancia,
+          PlanNombre: r.PlanNombre, DuracionSemanas: r.DuracionSemanas
+        });
+      }
+    });
+    res.json(Object.values(habitaciones));
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // Empresas de operadores homologados (para filtro)
 app.get('/api/dormitorios/empresas-operadores', autenticar, async (req, res) => {
   try {
@@ -11251,20 +11357,32 @@ app.post('/api/dormitorios/seed', autenticar, async (req, res) => {
 // Check-in: asignar ocupante a dormitorio
 app.post('/api/dormitorios/:id/checkin', autenticar, async (req, res) => {
   try {
-    const { Matricula, NombreCompleto, Empresa, TipoOcupante } = req.body;
+    const { Matricula, NombreCompleto, Empresa, TipoOcupante, PlanEstanciaId } = req.body;
     const { recordset: dorm } = await pool.request().input('id', sql.Int, req.params.id).query(`SELECT * FROM Dormitorios WHERE DormitorioId=@id`);
     if (!dorm.length) return res.status(404).json({ error: 'Dormitorio no encontrado' });
     const { recordset: ocu } = await pool.request().input('id', sql.Int, req.params.id).query(`SELECT COUNT(*) AS c FROM DormitorioOcupantes WHERE DormitorioId=@id AND Activo=1`);
     if (ocu[0].c >= dorm[0].Capacidad) return res.status(400).json({ error: 'Dormitorio lleno' });
-    // Auto-add column TipoOcupante if not exists
+    // Auto-add columns if not exist
     await pool.request().query(`IF COL_LENGTH('DormitorioOcupantes','TipoOcupante') IS NULL ALTER TABLE DormitorioOcupantes ADD TipoOcupante NVARCHAR(20) DEFAULT 'Alumno'`);
+    // Calculate FechaFinEstancia from plan
+    let fechaFin = null;
+    if (PlanEstanciaId) {
+      const { recordset: plan } = await pool.request().input('pid', sql.Int, PlanEstanciaId).query(`SELECT DuracionSemanas FROM PlanesEstancia WHERE PlanEstanciaId=@pid`);
+      if (plan.length) {
+        fechaFin = new Date();
+        fechaFin.setDate(fechaFin.getDate() + plan[0].DuracionSemanas * 7);
+      }
+    }
     const { recordset: nuevo } = await pool.request()
       .input('did', sql.Int, req.params.id)
       .input('Matricula', sql.NVarChar, Matricula)
       .input('NombreCompleto', sql.NVarChar, NombreCompleto)
       .input('Empresa', sql.NVarChar, Empresa || null)
       .input('TipoOcupante', sql.NVarChar, TipoOcupante || 'Alumno')
-      .query(`INSERT INTO DormitorioOcupantes (DormitorioId, Matricula, NombreCompleto, Empresa, TipoOcupante) OUTPUT INSERTED.* VALUES (@did, @Matricula, @NombreCompleto, @Empresa, @TipoOcupante)`);
+      .input('PlanId', sql.Int, PlanEstanciaId || null)
+      .input('FechaFin', sql.DateTime, fechaFin)
+      .query(`INSERT INTO DormitorioOcupantes (DormitorioId, Matricula, NombreCompleto, Empresa, TipoOcupante, PlanEstanciaId, FechaFinEstancia)
+              OUTPUT INSERTED.* VALUES (@did, @Matricula, @NombreCompleto, @Empresa, @TipoOcupante, @PlanId, @FechaFin)`);
     // Auto-update estado
     const { recordset: cnt } = await pool.request().input('id', sql.Int, req.params.id).query(`SELECT COUNT(*) AS c FROM DormitorioOcupantes WHERE DormitorioId=@id AND Activo=1`);
     if (cnt[0].c >= dorm[0].Capacidad) {
