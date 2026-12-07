@@ -1484,6 +1484,9 @@ sql
           IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('Dormitorios') AND name='PosX')
             ALTER TABLE dbo.Dormitorios ADD PosX FLOAT NULL, PosY FLOAT NULL
 
+          IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('Dormitorios') AND name='SizeW')
+            ALTER TABLE dbo.Dormitorios ADD SizeW FLOAT NULL, SizeH FLOAT NULL
+
           IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name='DormitorioPlanos' AND schema_id=SCHEMA_ID('dbo'))
             CREATE TABLE dbo.DormitorioPlanos (
               PlanoId         INT IDENTITY(1,1) PRIMARY KEY,
@@ -11193,7 +11196,9 @@ app.put('/api/dormitorios/posiciones', autenticar, async (req, res) => {
         .input('id', sql.Int, p.DormitorioId)
         .input('posX', sql.Float, p.PosX)
         .input('posY', sql.Float, p.PosY)
-        .query(`UPDATE Dormitorios SET PosX=@posX, PosY=@posY WHERE DormitorioId=@id`);
+        .input('sizeW', sql.Float, p.SizeW != null ? p.SizeW : null)
+        .input('sizeH', sql.Float, p.SizeH != null ? p.SizeH : null)
+        .query(`UPDATE Dormitorios SET PosX=@posX, PosY=@posY, SizeW=@sizeW, SizeH=@sizeH WHERE DormitorioId=@id`);
     }
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
