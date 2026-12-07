@@ -11458,6 +11458,23 @@ app.get('/api/dormitorios/kit/:ocupanteId', autenticar, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Actualizar cantidades entregadas del kit
+app.put('/api/dormitorios/kit/:ocupanteId', autenticar, async (req, res) => {
+  try {
+    const { items } = req.body;
+    if (!items || !Array.isArray(items)) return res.status(400).json({ error: 'items requerido' });
+    for (const item of items) {
+      await pool.request()
+        .input('kid', sql.Int, item.KitId)
+        .input('cant', sql.Int, item.CantidadEntregada)
+        .query(`UPDATE RopaCamaKit SET CantidadEntregada=@cant WHERE KitId=@kid`);
+    }
+    const { recordset } = await pool.request().input('id', sql.Int, req.params.ocupanteId)
+      .query(`SELECT * FROM RopaCamaKit WHERE OcupanteId=@id`);
+    res.json(recordset);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // Check-out: liberar ocupante con inspección
 app.post('/api/dormitorios/checkout/:ocupanteId', autenticar, async (req, res) => {
   try {
