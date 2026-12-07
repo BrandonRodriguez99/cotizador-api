@@ -1559,18 +1559,10 @@ sql
           IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('PlanesEstancia') AND name='DuracionDias')
             ALTER TABLE dbo.PlanesEstancia ADD DuracionDias INT NOT NULL DEFAULT 0
         `);
+        // Actualizar planes existentes que tengan DuracionDias=0 pero DuracionSemanas>0
         await pool.request().query(`
-          IF NOT EXISTS (SELECT 1 FROM PlanesEstancia)
-          BEGIN
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES (N'1 día', 0, 1)
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES (N'2 días', 0, 2)
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES (N'3 días', 0, 3)
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES (N'5 días', 0, 5)
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES (N'1 semana', 1, 7)
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES (N'2 semanas', 2, 14)
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES (N'3 semanas', 3, 21)
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES (N'5 semanas', 5, 35)
-          END
+          UPDATE PlanesEstancia SET DuracionDias = DuracionSemanas * 7
+          WHERE DuracionDias = 0 AND DuracionSemanas > 0
         `);
 
         // Verificar numeración correcta: Baja H-01..H-20 (20), Alta H-21..H-46 (26)
