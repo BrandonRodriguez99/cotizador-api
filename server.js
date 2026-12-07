@@ -1512,17 +1512,28 @@ sql
             CREATE TABLE dbo.PlanesEstancia (
               PlanEstanciaId  INT IDENTITY(1,1) PRIMARY KEY,
               Nombre          NVARCHAR(100) NOT NULL,
-              DuracionSemanas INT NOT NULL,
+              DuracionSemanas INT NOT NULL DEFAULT 0,
               Activo          BIT NOT NULL DEFAULT 1
             )
+
+          -- Columnas adicionales planes
+          IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('PlanesEstancia') AND name='DuracionDias')
+            ALTER TABLE dbo.PlanesEstancia ADD DuracionDias INT NOT NULL DEFAULT 0
+
+          IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('PlanesEstancia') AND name='TipoAplicable')
+            ALTER TABLE dbo.PlanesEstancia ADD TipoAplicable NVARCHAR(20) NOT NULL DEFAULT 'Todos'
 
           -- Seed planes por defecto
           IF NOT EXISTS (SELECT 1 FROM PlanesEstancia)
           BEGIN
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas) VALUES ('1 semana', 1)
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas) VALUES ('2 semanas', 2)
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas) VALUES ('3 semanas', 3)
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas) VALUES ('5 semanas', 5)
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias, TipoAplicable) VALUES ('1 día', 0, 1, 'Todos')
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias, TipoAplicable) VALUES ('2 días', 0, 2, 'Todos')
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias, TipoAplicable) VALUES ('3 días', 0, 3, 'Todos')
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias, TipoAplicable) VALUES ('5 días', 0, 5, 'Todos')
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias, TipoAplicable) VALUES ('1 semana', 1, 7, 'Todos')
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias, TipoAplicable) VALUES ('2 semanas', 2, 14, 'Todos')
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias, TipoAplicable) VALUES ('3 semanas', 3, 21, 'Todos')
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias, TipoAplicable) VALUES ('5 semanas', 5, 35, 'Todos')
           END
 
           -- Columnas de estancia en ocupantes
@@ -1531,6 +1542,35 @@ sql
 
           IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('DormitorioOcupantes') AND name='FechaFinEstancia')
             ALTER TABLE dbo.DormitorioOcupantes ADD FechaFinEstancia DATETIME NULL
+
+          -- Cama asignada
+          IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('DormitorioOcupantes') AND name='Cama')
+            ALTER TABLE dbo.DormitorioOcupantes ADD Cama INT NULL
+
+          -- Observaciones check-in
+          IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('DormitorioOcupantes') AND name='Observaciones')
+            ALTER TABLE dbo.DormitorioOcupantes ADD Observaciones NVARCHAR(500) NULL
+
+          -- Campos de inspección check-out
+          IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('DormitorioOcupantes') AND name='ResponsableSalida')
+            ALTER TABLE dbo.DormitorioOcupantes ADD
+              ResponsableSalida NVARCHAR(200) NULL,
+              InspeccionCama NVARCHAR(50) NULL,
+              InspeccionMuebles NVARCHAR(50) NULL,
+              InspeccionInfraestructura NVARCHAR(50) NULL,
+              SinPertenencias BIT NULL,
+              LimpiezaFinalizada BIT NULL,
+              ObservacionesSalida NVARCHAR(500) NULL
+
+          -- Kit de ropa de cama
+          IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name='RopaCamaKit' AND schema_id=SCHEMA_ID('dbo'))
+            CREATE TABLE dbo.RopaCamaKit (
+              KitId           INT IDENTITY(1,1) PRIMARY KEY,
+              OcupanteId      INT NOT NULL REFERENCES DormitorioOcupantes(OcupanteId),
+              Pieza           NVARCHAR(100) NOT NULL,
+              CantidadEntregada INT NOT NULL DEFAULT 1,
+              CantidadDevuelta  INT NULL
+            )
         `);
         // Verificar numeración correcta: Baja H-01..H-20 (20), Alta H-21..H-46 (26)
         const { recordset: countBH } = await pool.request().query(`SELECT COUNT(*) AS c FROM Dormitorios WHERE Planta='Baja' AND Tipo='Hombres'`);
@@ -11151,30 +11191,32 @@ app.get('/api/dormitorios/estadisticas', autenticar, async (req, res) => {
 // ── Planes de estancia ──
 app.get('/api/dormitorios/planes-estancia', autenticar, async (req, res) => {
   try {
-    const { recordset } = await pool.request().query(`SELECT * FROM PlanesEstancia WHERE Activo=1 ORDER BY DuracionSemanas`);
+    const { recordset } = await pool.request().query(`SELECT * FROM PlanesEstancia WHERE Activo=1 ORDER BY DuracionDias`);
     res.json(recordset);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.post('/api/dormitorios/planes-estancia', autenticar, async (req, res) => {
   try {
-    const { Nombre, DuracionSemanas } = req.body;
-    if (!Nombre || !DuracionSemanas) return res.status(400).json({ error: 'Nombre y DuracionSemanas requeridos' });
+    const { Nombre, DuracionDias } = req.body;
+    if (!Nombre || !DuracionDias) return res.status(400).json({ error: 'Nombre y DuracionDias requeridos' });
+    const semanas = Math.floor(DuracionDias / 7);
     const { recordset } = await pool.request()
       .input('Nombre', sql.NVarChar, Nombre)
-      .input('Dur', sql.Int, DuracionSemanas)
-      .query(`INSERT INTO PlanesEstancia (Nombre, DuracionSemanas) OUTPUT INSERTED.* VALUES (@Nombre, @Dur)`);
+      .input('Dias', sql.Int, DuracionDias)
+      .input('Sem', sql.Int, semanas)
+      .query(`INSERT INTO PlanesEstancia (Nombre, DuracionDias, DuracionSemanas, TipoAplicable) OUTPUT INSERTED.* VALUES (@Nombre, @Dias, @Sem, 'Todos')`);
     res.json(recordset[0]);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.put('/api/dormitorios/planes-estancia/:id', autenticar, async (req, res) => {
   try {
-    const { Nombre, DuracionSemanas, Activo } = req.body;
+    const { Nombre, DuracionDias, Activo } = req.body;
     const rq = pool.request().input('id', sql.Int, req.params.id);
     const sets = [];
     if (Nombre !== undefined) { rq.input('Nombre', sql.NVarChar, Nombre); sets.push('Nombre=@Nombre'); }
-    if (DuracionSemanas !== undefined) { rq.input('Dur', sql.Int, DuracionSemanas); sets.push('DuracionSemanas=@Dur'); }
+    if (DuracionDias !== undefined) { rq.input('Dias', sql.Int, DuracionDias); sets.push('DuracionDias=@Dias'); rq.input('Sem', sql.Int, Math.floor(DuracionDias / 7)); sets.push('DuracionSemanas=@Sem'); }
     if (Activo !== undefined) { rq.input('Activo', sql.Bit, Activo); sets.push('Activo=@Activo'); }
     if (!sets.length) return res.status(400).json({ error: 'Nada que actualizar' });
     await rq.query(`UPDATE PlanesEstancia SET ${sets.join(',')} WHERE PlanEstanciaId=@id`);
@@ -11354,23 +11396,33 @@ app.post('/api/dormitorios/seed', autenticar, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Piezas estándar del kit de ropa de cama
+const KIT_ROPA_CAMA = ['Sábana bajera', 'Sábana superior', 'Funda de almohada', 'Almohada', 'Cobertor', 'Protector de colchón'];
+
 // Check-in: asignar ocupante a dormitorio
 app.post('/api/dormitorios/:id/checkin', autenticar, async (req, res) => {
   try {
-    const { Matricula, NombreCompleto, Empresa, TipoOcupante, PlanEstanciaId } = req.body;
+    const { Matricula, NombreCompleto, Empresa, TipoOcupante, PlanEstanciaId, Observaciones } = req.body;
     const { recordset: dorm } = await pool.request().input('id', sql.Int, req.params.id).query(`SELECT * FROM Dormitorios WHERE DormitorioId=@id`);
     if (!dorm.length) return res.status(404).json({ error: 'Dormitorio no encontrado' });
-    const { recordset: ocu } = await pool.request().input('id', sql.Int, req.params.id).query(`SELECT COUNT(*) AS c FROM DormitorioOcupantes WHERE DormitorioId=@id AND Activo=1`);
-    if (ocu[0].c >= dorm[0].Capacidad) return res.status(400).json({ error: 'Dormitorio lleno' });
+    const { recordset: ocuActivos } = await pool.request().input('id', sql.Int, req.params.id).query(`SELECT Cama FROM DormitorioOcupantes WHERE DormitorioId=@id AND Activo=1`);
+    if (ocuActivos.length >= dorm[0].Capacidad) return res.status(400).json({ error: 'Dormitorio lleno' });
     // Auto-add columns if not exist
     await pool.request().query(`IF COL_LENGTH('DormitorioOcupantes','TipoOcupante') IS NULL ALTER TABLE DormitorioOcupantes ADD TipoOcupante NVARCHAR(20) DEFAULT 'Alumno'`);
+    // Auto-assign bed number
+    const camasOcupadas = new Set(ocuActivos.map(o => o.Cama).filter(Boolean));
+    let camaAsignada = 1;
+    for (let i = 1; i <= dorm[0].Capacidad; i++) {
+      if (!camasOcupadas.has(i)) { camaAsignada = i; break; }
+    }
     // Calculate FechaFinEstancia from plan
     let fechaFin = null;
     if (PlanEstanciaId) {
-      const { recordset: plan } = await pool.request().input('pid', sql.Int, PlanEstanciaId).query(`SELECT DuracionSemanas FROM PlanesEstancia WHERE PlanEstanciaId=@pid`);
+      const { recordset: plan } = await pool.request().input('pid', sql.Int, PlanEstanciaId).query(`SELECT DuracionDias, DuracionSemanas FROM PlanesEstancia WHERE PlanEstanciaId=@pid`);
       if (plan.length) {
+        const dias = plan[0].DuracionDias || (plan[0].DuracionSemanas * 7);
         fechaFin = new Date();
-        fechaFin.setDate(fechaFin.getDate() + plan[0].DuracionSemanas * 7);
+        fechaFin.setDate(fechaFin.getDate() + dias);
       }
     }
     const { recordset: nuevo } = await pool.request()
@@ -11381,24 +11433,67 @@ app.post('/api/dormitorios/:id/checkin', autenticar, async (req, res) => {
       .input('TipoOcupante', sql.NVarChar, TipoOcupante || 'Alumno')
       .input('PlanId', sql.Int, PlanEstanciaId || null)
       .input('FechaFin', sql.DateTime, fechaFin)
-      .query(`INSERT INTO DormitorioOcupantes (DormitorioId, Matricula, NombreCompleto, Empresa, TipoOcupante, PlanEstanciaId, FechaFinEstancia)
-              OUTPUT INSERTED.* VALUES (@did, @Matricula, @NombreCompleto, @Empresa, @TipoOcupante, @PlanId, @FechaFin)`);
+      .input('Cama', sql.Int, camaAsignada)
+      .input('Obs', sql.NVarChar, Observaciones || null)
+      .query(`INSERT INTO DormitorioOcupantes (DormitorioId, Matricula, NombreCompleto, Empresa, TipoOcupante, PlanEstanciaId, FechaFinEstancia, Cama, Observaciones)
+              OUTPUT INSERTED.* VALUES (@did, @Matricula, @NombreCompleto, @Empresa, @TipoOcupante, @PlanId, @FechaFin, @Cama, @Obs)`);
+    // Create bedding kit
+    const ocupanteId = nuevo[0].OcupanteId;
+    for (const pieza of KIT_ROPA_CAMA) {
+      await pool.request()
+        .input('oid', sql.Int, ocupanteId)
+        .input('pieza', sql.NVarChar, pieza)
+        .query(`INSERT INTO RopaCamaKit (OcupanteId, Pieza) VALUES (@oid, @pieza)`);
+    }
     // Auto-update estado
     const { recordset: cnt } = await pool.request().input('id', sql.Int, req.params.id).query(`SELECT COUNT(*) AS c FROM DormitorioOcupantes WHERE DormitorioId=@id AND Activo=1`);
     if (cnt[0].c >= dorm[0].Capacidad) {
       await pool.request().input('id', sql.Int, req.params.id).query(`UPDATE Dormitorios SET Estado='Ocupada' WHERE DormitorioId=@id`);
     }
-    res.json(nuevo[0]);
+    // Return with kit
+    const { recordset: kit } = await pool.request().input('oid', sql.Int, ocupanteId).query(`SELECT * FROM RopaCamaKit WHERE OcupanteId=@oid`);
+    res.json({ ...nuevo[0], kit });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// Check-out: liberar ocupante
+// Get kit de ropa de cama de un ocupante
+app.get('/api/dormitorios/kit/:ocupanteId', autenticar, async (req, res) => {
+  try {
+    const { recordset } = await pool.request().input('id', sql.Int, req.params.ocupanteId)
+      .query(`SELECT * FROM RopaCamaKit WHERE OcupanteId=@id`);
+    res.json(recordset);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Check-out: liberar ocupante con inspección
 app.post('/api/dormitorios/checkout/:ocupanteId', autenticar, async (req, res) => {
   try {
+    const { ResponsableSalida, InspeccionCama, InspeccionMuebles, InspeccionInfraestructura,
+            SinPertenencias, LimpiezaFinalizada, ObservacionesSalida, kitDevuelto } = req.body || {};
+    // Update kit devolución
+    if (kitDevuelto && Array.isArray(kitDevuelto)) {
+      for (const item of kitDevuelto) {
+        await pool.request()
+          .input('kid', sql.Int, item.KitId)
+          .input('cant', sql.Int, item.CantidadDevuelta != null ? item.CantidadDevuelta : 1)
+          .query(`UPDATE RopaCamaKit SET CantidadDevuelta=@cant WHERE KitId=@kid`);
+      }
+    }
+    // Update ocupante with inspection data
     await pool.request()
       .input('id', sql.Int, req.params.ocupanteId)
-      .query(`UPDATE DormitorioOcupantes SET Activo=0, FechaCheckOut=GETDATE() WHERE OcupanteId=@id`);
-    // Get dormitorioId to auto-update estado
+      .input('resp', sql.NVarChar, ResponsableSalida || null)
+      .input('ic', sql.NVarChar, InspeccionCama || null)
+      .input('im', sql.NVarChar, InspeccionMuebles || null)
+      .input('ii', sql.NVarChar, InspeccionInfraestructura || null)
+      .input('sp', sql.Bit, SinPertenencias != null ? SinPertenencias : null)
+      .input('lf', sql.Bit, LimpiezaFinalizada != null ? LimpiezaFinalizada : null)
+      .input('obs', sql.NVarChar, ObservacionesSalida || null)
+      .query(`UPDATE DormitorioOcupantes SET Activo=0, FechaCheckOut=GETDATE(),
+              ResponsableSalida=@resp, InspeccionCama=@ic, InspeccionMuebles=@im,
+              InspeccionInfraestructura=@ii, SinPertenencias=@sp, LimpiezaFinalizada=@lf,
+              ObservacionesSalida=@obs WHERE OcupanteId=@id`);
+    // Auto-update estado
     const { recordset } = await pool.request().input('id', sql.Int, req.params.ocupanteId).query(`SELECT DormitorioId FROM DormitorioOcupantes WHERE OcupanteId=@id`);
     if (recordset.length) {
       const did = recordset[0].DormitorioId;
