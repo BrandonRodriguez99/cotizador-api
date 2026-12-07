@@ -1513,25 +1513,9 @@ sql
               PlanEstanciaId  INT IDENTITY(1,1) PRIMARY KEY,
               Nombre          NVARCHAR(100) NOT NULL,
               DuracionSemanas INT NOT NULL DEFAULT 0,
+              DuracionDias    INT NOT NULL DEFAULT 0,
               Activo          BIT NOT NULL DEFAULT 1
             )
-
-          -- Columnas adicionales planes
-          IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('PlanesEstancia') AND name='DuracionDias')
-            ALTER TABLE dbo.PlanesEstancia ADD DuracionDias INT NOT NULL DEFAULT 0
-
-          -- Seed planes por defecto
-          IF NOT EXISTS (SELECT 1 FROM PlanesEstancia)
-          BEGIN
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES ('1 día', 0, 1)
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES ('2 días', 0, 2)
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES ('3 días', 0, 3)
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES ('5 días', 0, 5)
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES ('1 semana', 1, 7)
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES ('2 semanas', 2, 14)
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES ('3 semanas', 3, 21)
-            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES ('5 semanas', 5, 35)
-          END
 
           -- Columnas de estancia en ocupantes
           IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('DormitorioOcupantes') AND name='PlanEstanciaId')
@@ -1569,6 +1553,26 @@ sql
               CantidadDevuelta  INT NULL
             )
         `);
+
+        // Migración DuracionDias (batch separado para evitar error de compilación)
+        await pool.request().query(`
+          IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('PlanesEstancia') AND name='DuracionDias')
+            ALTER TABLE dbo.PlanesEstancia ADD DuracionDias INT NOT NULL DEFAULT 0
+        `);
+        await pool.request().query(`
+          IF NOT EXISTS (SELECT 1 FROM PlanesEstancia)
+          BEGIN
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES (N'1 día', 0, 1)
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES (N'2 días', 0, 2)
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES (N'3 días', 0, 3)
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES (N'5 días', 0, 5)
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES (N'1 semana', 1, 7)
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES (N'2 semanas', 2, 14)
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES (N'3 semanas', 3, 21)
+            INSERT INTO PlanesEstancia (Nombre, DuracionSemanas, DuracionDias) VALUES (N'5 semanas', 5, 35)
+          END
+        `);
+
         // Verificar numeración correcta: Baja H-01..H-20 (20), Alta H-21..H-46 (26)
         const { recordset: countBH } = await pool.request().query(`SELECT COUNT(*) AS c FROM Dormitorios WHERE Planta='Baja' AND Tipo='Hombres'`);
         const { recordset: countAH } = await pool.request().query(`SELECT COUNT(*) AS c FROM Dormitorios WHERE Planta='Alta'`);
