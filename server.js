@@ -1621,6 +1621,11 @@ sql
           IF NOT EXISTS (SELECT 1 FROM LimpiezaConfig)
             INSERT INTO LimpiezaConfig (FrecuenciaDiaria, DiaProfunda, AutoAsignar) VALUES (1, 6, 1)
         `);
+        // Vincular personal de limpieza con usuarios del sistema
+        await pool.request().query(`
+          IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('LimpiezaPersonal') AND name='UsuarioId')
+            ALTER TABLE dbo.LimpiezaPersonal ADD UsuarioId INT NULL
+        `);
         console.log('✅ Tablas Dormitorios y Limpieza aseguradas');
 
       } catch (e) {
@@ -11599,6 +11604,20 @@ app.get('/api/dormitorios/:id/historial', autenticar, async (req, res) => {
 
 // ─── LIMPIEZA DORMITORIOS ─────────────────────────────────────────────────────
 
+// Usuarios con rol servicios generales (para vincular personal de limpieza)
+app.get('/api/dormitorios/limpieza/usuarios-disponibles', autenticar, async (req, res) => {
+  try {
+    const { recordset } = await pool.request().query(`
+      SELECT u.UsuarioId, u.Nombre, u.Correo
+      FROM Usuarios u
+      WHERE u.Activo = 1 AND u.Rol IN ('servicios_generales_dormitorios','admin')
+      AND u.UsuarioId NOT IN (SELECT ISNULL(UsuarioId,0) FROM LimpiezaPersonal)
+      ORDER BY u.Nombre
+    `);
+    res.json(recordset);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // Personal de limpieza - CRUD
 app.get('/api/dormitorios/limpieza/personal', autenticar, async (req, res) => {
   try {
@@ -11609,10 +11628,11 @@ app.get('/api/dormitorios/limpieza/personal', autenticar, async (req, res) => {
 
 app.post('/api/dormitorios/limpieza/personal', autenticar, async (req, res) => {
   try {
-    const { Nombre, Turno } = req.body;
+    const { Nombre, Turno, UsuarioId } = req.body;
     await pool.request()
       .input('n', sql.NVarChar, Nombre).input('t', sql.NVarChar, Turno || 'Matutino')
-      .query(`INSERT INTO LimpiezaPersonal (Nombre, Turno) VALUES (@n, @t)`);
+      .input('uid', sql.Int, UsuarioId || null)
+      .query(`INSERT INTO LimpiezaPersonal (Nombre, Turno, UsuarioId) VALUES (@n, @t, @uid)`);
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -11626,6 +11646,29 @@ app.put('/api/dormitorios/limpieza/personal/:id', autenticar, async (req, res) =
       .input('a', sql.Bit, Activo != null ? Activo : 1)
       .query(`UPDATE LimpiezaPersonal SET Nombre=@n, Turno=@t, Activo=@a WHERE PersonalId=@id`);
     res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Mis tareas (para app del staff de limpieza - busca por UsuarioId)
+app.get('/api/dormitorios/limpieza/mis-tareas', autenticar, async (req, res) => {
+  try {
+    const userId = req.usuario.id;
+    const fecha = req.query.fecha || new Date().toISOString().substring(0, 10);
+    const { recordset: personal } = await pool.request()
+      .input('uid', sql.Int, userId)
+      .query(`SELECT PersonalId FROM LimpiezaPersonal WHERE UsuarioId = @uid`);
+    if (personal.length === 0) return res.json([]);
+    const personalId = personal[0].PersonalId;
+    const { recordset } = await pool.request()
+      .input('pid', sql.Int, personalId).input('f', sql.Date, fecha)
+      .query(`
+        SELECT t.*, d.Codigo, d.Planta
+        FROM LimpiezaTareas t
+        INNER JOIN Dormitorios d ON d.DormitorioId = t.DormitorioId
+        WHERE t.PersonalAsignadoId = @pid AND t.FechaProgramada = @f
+        ORDER BY t.Prioridad DESC, d.Codigo
+      `);
+    res.json(recordset);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
