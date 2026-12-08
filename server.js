@@ -11901,12 +11901,14 @@ app.get('/api/dormitorios/limpieza/historial', autenticar, async (req, res) => {
       ORDER BY d.Codigo;
     `);
 
-    res.json({
-      tareas: result.recordsets[0],
-      resumen: result.recordsets[1][0] || { Total: 0, Completadas: 0, Pendientes: 0, EnProgreso: 0 },
-      porPersona: result.recordsets[2],
-      porHabitacion: result.recordsets[3]
-    });
+    const response = {
+      tareas: result.recordsets[0] || [],
+      resumen: (result.recordsets[1] && result.recordsets[1][0]) || { Total: 0, Completadas: 0, Pendientes: 0, EnProgreso: 0 },
+      porPersona: result.recordsets[2] || [],
+      porHabitacion: result.recordsets[3] || []
+    };
+    console.log(`📊 Historial limpieza: ${response.tareas.length} tareas, fechas ${fechaDesde} - ${fechaHasta}, recordsets: ${result.recordsets.length}`);
+    res.json(response);
   } catch (e) {
     console.log('❌ Historial limpieza:', e.message);
     res.status(500).json({ error: e.message });
