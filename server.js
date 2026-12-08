@@ -11052,6 +11052,22 @@ app.get('/api/dormitorios/historial-global', autenticar, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Detalle completo de un ocupante (con kit y plan)
+app.get('/api/dormitorios/ocupante/:id/detalle', autenticar, async (req, res) => {
+  try {
+    const { recordset: ocu } = await pool.request().input('id', sql.Int, req.params.id).query(`
+      SELECT o.*, d.Codigo, d.Planta, d.Tipo AS TipoHab, p.Nombre AS PlanNombre, p.DuracionDias AS PlanDias, p.DuracionSemanas AS PlanSemanas
+      FROM DormitorioOcupantes o
+      INNER JOIN Dormitorios d ON d.DormitorioId = o.DormitorioId
+      LEFT JOIN PlanesEstancia p ON p.PlanEstanciaId = o.PlanEstanciaId
+      WHERE o.OcupanteId = @id`);
+    if (!ocu.length) return res.status(404).json({ error: 'No encontrado' });
+    const { recordset: kit } = await pool.request().input('id', sql.Int, req.params.id)
+      .query(`SELECT * FROM RopaCamaKit WHERE OcupanteId=@id`);
+    res.json({ ...ocu[0], kit });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // Detalle de alumno por matrícula (UDAT.dbo.Operador)
 app.get('/api/dormitorios/detalle-alumno', autenticar, async (req, res) => {
   try {
