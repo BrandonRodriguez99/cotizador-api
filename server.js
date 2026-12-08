@@ -11842,6 +11842,94 @@ app.get('/api/dormitorios/limpieza/resumen', autenticar, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Historial de limpieza con cumplimiento
+app.get('/api/dormitorios/limpieza/historial', autenticar, async (req, res) => {
+  try {
+    const fechaDesde = req.query.fechaDesde || new Date(Date.now() - 30*86400000).toISOString().substring(0, 10);
+    const fechaHasta = req.query.fechaHasta || new Date().toISOString().substring(0, 10);
+    const planta = req.query.planta || '';
+    const personalId = req.query.personalId || '';
+
+    let where = 'WHERE t.FechaProgramada BETWEEN @fd AND @fh';
+    if (planta) where += ' AND d.Planta = @pl';
+    if (personalId) where += ' AND t.PersonalAsignadoId = @pid';
+
+    const rq = pool.request()
+      .input('fd', sql.Date, fechaDesde)
+      .input('fh', sql.Date, fechaHasta);
+    if (planta) rq.input('pl', sql.NVarChar, planta);
+    if (personalId) rq.input('pid', sql.Int, personalId);
+
+    const { recordset: tareas } = await rq.query(`
+      SELECT t.TareaId, t.DormitorioId, t.Tipo, t.FechaProgramada, t.Estado, t.Prioridad,
+        t.HoraInicio, t.HoraFin, t.Observaciones, t.PersonalAsignadoId,
+        d.Codigo, d.Planta, p.Nombre AS PersonalNombre
+      FROM LimpiezaTareas t
+      INNER JOIN Dormitorios d ON d.DormitorioId = t.DormitorioId
+      LEFT JOIN LimpiezaPersonal p ON p.PersonalId = t.PersonalAsignadoId
+      ${where}
+      ORDER BY t.FechaProgramada DESC, d.Codigo
+    `);
+
+    // Resumen de cumplimiento
+    const rq2 = pool.request()
+      .input('fd', sql.Date, fechaDesde)
+      .input('fh', sql.Date, fechaHasta);
+    if (planta) rq2.input('pl', sql.NVarChar, planta);
+    if (personalId) rq2.input('pid', sql.Int, personalId);
+
+    const { recordset: resumen } = await rq2.query(`
+      SELECT
+        COUNT(*) AS Total,
+        SUM(CASE WHEN Estado='Completada' THEN 1 ELSE 0 END) AS Completadas,
+        SUM(CASE WHEN Estado='Pendiente' THEN 1 ELSE 0 END) AS Pendientes,
+        SUM(CASE WHEN Estado='En progreso' THEN 1 ELSE 0 END) AS EnProgreso
+      FROM LimpiezaTareas t
+      INNER JOIN Dormitorios d ON d.DormitorioId = t.DormitorioId
+      ${where}
+    `);
+
+    // Cumplimiento por persona
+    const rq3 = pool.request()
+      .input('fd', sql.Date, fechaDesde)
+      .input('fh', sql.Date, fechaHasta);
+    if (planta) rq3.input('pl', sql.NVarChar, planta);
+    if (personalId) rq3.input('pid', sql.Int, personalId);
+
+    const { recordset: porPersona } = await rq3.query(`
+      SELECT p.PersonalId, p.Nombre,
+        COUNT(t.TareaId) AS Total,
+        SUM(CASE WHEN t.Estado='Completada' THEN 1 ELSE 0 END) AS Completadas
+      FROM LimpiezaPersonal p
+      INNER JOIN LimpiezaTareas t ON t.PersonalAsignadoId = p.PersonalId
+      INNER JOIN Dormitorios d ON d.DormitorioId = t.DormitorioId
+      ${where}
+      GROUP BY p.PersonalId, p.Nombre
+      ORDER BY p.Nombre
+    `);
+
+    // Cumplimiento por habitación
+    const rq4 = pool.request()
+      .input('fd', sql.Date, fechaDesde)
+      .input('fh', sql.Date, fechaHasta);
+    if (planta) rq4.input('pl', sql.NVarChar, planta);
+    if (personalId) rq4.input('pid', sql.Int, personalId);
+
+    const { recordset: porHabitacion } = await rq4.query(`
+      SELECT d.Codigo, d.Planta,
+        COUNT(t.TareaId) AS Total,
+        SUM(CASE WHEN t.Estado='Completada' THEN 1 ELSE 0 END) AS Completadas
+      FROM LimpiezaTareas t
+      INNER JOIN Dormitorios d ON d.DormitorioId = t.DormitorioId
+      ${where}
+      GROUP BY d.Codigo, d.Planta
+      ORDER BY d.Codigo
+    `);
+
+    res.json({ tareas, resumen: resumen[0], porPersona, porHabitacion });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // ─── SERVER ───────────────────────────────────────────────────────────────────
 const PORT = process.env.PORT || 4000;
 app.listen(PORT, () => console.log(`🚀 Servidor corriendo en puerto ${PORT}`));
