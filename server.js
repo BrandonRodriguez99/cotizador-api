@@ -1582,7 +1582,46 @@ sql
           await pool.request().query(`DELETE FROM Dormitorios`);
           console.log('🔄 Re-seeding dormitorios (Baja H-01..H-20, Alta H-21..H-46)...');
         }
-        console.log('✅ Tablas Dormitorios aseguradas');
+        // Programa de limpieza
+        await pool.request().query(`
+          IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name='LimpiezaPersonal' AND schema_id=SCHEMA_ID('dbo'))
+            CREATE TABLE dbo.LimpiezaPersonal (
+              PersonalId    INT IDENTITY(1,1) PRIMARY KEY,
+              Nombre        NVARCHAR(200) NOT NULL,
+              Turno         NVARCHAR(20) NOT NULL DEFAULT 'Matutino',
+              Activo        BIT NOT NULL DEFAULT 1
+            )
+        `);
+        await pool.request().query(`
+          IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name='LimpiezaTareas' AND schema_id=SCHEMA_ID('dbo'))
+            CREATE TABLE dbo.LimpiezaTareas (
+              TareaId           INT IDENTITY(1,1) PRIMARY KEY,
+              DormitorioId      INT NOT NULL REFERENCES Dormitorios(DormitorioId),
+              Tipo              NVARCHAR(20) NOT NULL DEFAULT 'Diaria',
+              FechaProgramada   DATE NOT NULL,
+              PersonalAsignadoId INT NULL REFERENCES LimpiezaPersonal(PersonalId),
+              Estado            NVARCHAR(20) NOT NULL DEFAULT 'Pendiente',
+              Prioridad         NVARCHAR(20) NOT NULL DEFAULT 'Normal',
+              HoraInicio        TIME NULL,
+              HoraFin           TIME NULL,
+              Observaciones     NVARCHAR(500) NULL,
+              CreadoEn          DATETIME NOT NULL DEFAULT GETDATE()
+            )
+        `);
+        await pool.request().query(`
+          IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name='LimpiezaConfig' AND schema_id=SCHEMA_ID('dbo'))
+            CREATE TABLE dbo.LimpiezaConfig (
+              ConfigId          INT IDENTITY(1,1) PRIMARY KEY,
+              FrecuenciaDiaria  INT NOT NULL DEFAULT 1,
+              DiaProfunda       INT NOT NULL DEFAULT 6,
+              AutoAsignar       BIT NOT NULL DEFAULT 1
+            )
+        `);
+        await pool.request().query(`
+          IF NOT EXISTS (SELECT 1 FROM LimpiezaConfig)
+            INSERT INTO LimpiezaConfig (FrecuenciaDiaria, DiaProfunda, AutoAsignar) VALUES (1, 6, 1)
+        `);
+        console.log('✅ Tablas Dormitorios y Limpieza aseguradas');
 
       } catch (e) {
         console.log("❌ Error asegurando tablas:", e);
@@ -11555,6 +11594,208 @@ app.get('/api/dormitorios/:id/historial', autenticar, async (req, res) => {
       .input('id', sql.Int, req.params.id)
       .query(`SELECT * FROM DormitorioOcupantes WHERE DormitorioId=@id ORDER BY FechaCheckIn DESC`);
     res.json(recordset);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ─── LIMPIEZA DORMITORIOS ─────────────────────────────────────────────────────
+
+// Personal de limpieza - CRUD
+app.get('/api/dormitorios/limpieza/personal', autenticar, async (req, res) => {
+  try {
+    const { recordset } = await pool.request().query(`SELECT * FROM LimpiezaPersonal ORDER BY Nombre`);
+    res.json(recordset);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/dormitorios/limpieza/personal', autenticar, async (req, res) => {
+  try {
+    const { Nombre, Turno } = req.body;
+    await pool.request()
+      .input('n', sql.NVarChar, Nombre).input('t', sql.NVarChar, Turno || 'Matutino')
+      .query(`INSERT INTO LimpiezaPersonal (Nombre, Turno) VALUES (@n, @t)`);
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.put('/api/dormitorios/limpieza/personal/:id', autenticar, async (req, res) => {
+  try {
+    const { Nombre, Turno, Activo } = req.body;
+    await pool.request()
+      .input('id', sql.Int, req.params.id)
+      .input('n', sql.NVarChar, Nombre).input('t', sql.NVarChar, Turno)
+      .input('a', sql.Bit, Activo != null ? Activo : 1)
+      .query(`UPDATE LimpiezaPersonal SET Nombre=@n, Turno=@t, Activo=@a WHERE PersonalId=@id`);
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.delete('/api/dormitorios/limpieza/personal/:id', autenticar, async (req, res) => {
+  try {
+    await pool.request().input('id', sql.Int, req.params.id)
+      .query(`DELETE FROM LimpiezaTareas WHERE PersonalAsignadoId=@id; DELETE FROM LimpiezaPersonal WHERE PersonalId=@id`);
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Config
+app.get('/api/dormitorios/limpieza/config', autenticar, async (req, res) => {
+  try {
+    const { recordset } = await pool.request().query(`SELECT TOP 1 * FROM LimpiezaConfig`);
+    res.json(recordset[0] || { FrecuenciaDiaria: 1, DiaProfunda: 6, AutoAsignar: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.put('/api/dormitorios/limpieza/config', autenticar, async (req, res) => {
+  try {
+    const { FrecuenciaDiaria, DiaProfunda, AutoAsignar } = req.body;
+    await pool.request()
+      .input('f', sql.Int, FrecuenciaDiaria).input('d', sql.Int, DiaProfunda).input('a', sql.Bit, AutoAsignar)
+      .query(`UPDATE LimpiezaConfig SET FrecuenciaDiaria=@f, DiaProfunda=@d, AutoAsignar=@a`);
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Tareas - listar por semana
+app.get('/api/dormitorios/limpieza/tareas', autenticar, async (req, res) => {
+  try {
+    const fecha = req.query.fecha || new Date().toISOString().substring(0, 10);
+    const { recordset } = await pool.request().input('f', sql.Date, fecha).query(`
+      DECLARE @inicio DATE = DATEADD(DAY, 1-DATEPART(WEEKDAY, @f), @f)
+      DECLARE @fin DATE = DATEADD(DAY, 6, @inicio)
+      SELECT t.*, d.Codigo, d.Planta, p.Nombre AS PersonalNombre
+      FROM LimpiezaTareas t
+      INNER JOIN Dormitorios d ON d.DormitorioId = t.DormitorioId
+      LEFT JOIN LimpiezaPersonal p ON p.PersonalId = t.PersonalAsignadoId
+      WHERE t.FechaProgramada BETWEEN @inicio AND @fin
+      ORDER BY t.FechaProgramada, d.Codigo
+    `);
+    res.json(recordset);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Generar tareas automáticamente para una semana
+app.post('/api/dormitorios/limpieza/generar', autenticar, async (req, res) => {
+  try {
+    const fecha = req.body.fecha || new Date().toISOString().substring(0, 10);
+    const { recordset: config } = await pool.request().query(`SELECT TOP 1 * FROM LimpiezaConfig`);
+    const cfg = config[0] || { FrecuenciaDiaria: 1, DiaProfunda: 6, AutoAsignar: true };
+
+    // Calcular inicio de semana (lunes)
+    const d = new Date(fecha);
+    const dayOfWeek = d.getDay();
+    const diff = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+    const lunes = new Date(d); lunes.setDate(d.getDate() + diff);
+
+    // Obtener cuartos ocupados
+    const { recordset: ocupados } = await pool.request().query(`
+      SELECT DISTINCT DormitorioId FROM DormitorioOcupantes WHERE Activo = 1
+    `);
+    const dormIds = ocupados.map(o => o.DormitorioId);
+    if (dormIds.length === 0) return res.json({ ok: true, generadas: 0 });
+
+    // Obtener personal activo
+    const { recordset: personal } = await pool.request().query(`SELECT * FROM LimpiezaPersonal WHERE Activo = 1 ORDER BY PersonalId`);
+
+    // Eliminar tareas existentes de esa semana para regenerar
+    const lunesStr = lunes.toISOString().substring(0, 10);
+    const domingo = new Date(lunes); domingo.setDate(lunes.getDate() + 6);
+    const domingoStr = domingo.toISOString().substring(0, 10);
+    await pool.request()
+      .input('ini', sql.Date, lunesStr).input('fin', sql.Date, domingoStr)
+      .query(`DELETE FROM LimpiezaTareas WHERE FechaProgramada BETWEEN @ini AND @fin AND Estado = 'Pendiente'`);
+
+    let generadas = 0;
+    let asignIdx = 0;
+
+    for (let dia = 0; dia < 7; dia++) {
+      const fechaDia = new Date(lunes);
+      fechaDia.setDate(lunes.getDate() + dia);
+      const fechaStr = fechaDia.toISOString().substring(0, 10);
+      const diaSemana = fechaDia.getDay();
+
+      for (const dormId of dormIds) {
+        // Diaria según frecuencia
+        if (dia % cfg.FrecuenciaDiaria === 0) {
+          const personalId = personal.length > 0 && cfg.AutoAsignar ? personal[asignIdx % personal.length].PersonalId : null;
+          await pool.request()
+            .input('did', sql.Int, dormId).input('fp', sql.Date, fechaStr)
+            .input('pid', sql.Int, personalId).input('tipo', sql.NVarChar, 'Diaria')
+            .input('prio', sql.NVarChar, 'Normal')
+            .query(`INSERT INTO LimpiezaTareas (DormitorioId, Tipo, FechaProgramada, PersonalAsignadoId, Prioridad) VALUES (@did, @tipo, @fp, @pid, @prio)`);
+          asignIdx++;
+          generadas++;
+        }
+
+        // Profunda el día configurado
+        if (diaSemana === cfg.DiaProfunda) {
+          const personalId = personal.length > 0 && cfg.AutoAsignar ? personal[asignIdx % personal.length].PersonalId : null;
+          await pool.request()
+            .input('did', sql.Int, dormId).input('fp', sql.Date, fechaStr)
+            .input('pid', sql.Int, personalId).input('tipo', sql.NVarChar, 'Profunda')
+            .input('prio', sql.NVarChar, 'Alta')
+            .query(`INSERT INTO LimpiezaTareas (DormitorioId, Tipo, FechaProgramada, PersonalAsignadoId, Prioridad) VALUES (@did, @tipo, @fp, @pid, @prio)`);
+          asignIdx++;
+          generadas++;
+        }
+      }
+    }
+
+    res.json({ ok: true, generadas });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Actualizar tarea individual (reasignar, cambiar estado, etc.)
+app.put('/api/dormitorios/limpieza/tareas/:id', autenticar, async (req, res) => {
+  try {
+    const { PersonalAsignadoId, Estado, Prioridad, HoraInicio, HoraFin, Observaciones } = req.body;
+    await pool.request()
+      .input('id', sql.Int, req.params.id)
+      .input('pid', sql.Int, PersonalAsignadoId || null)
+      .input('e', sql.NVarChar, Estado || 'Pendiente')
+      .input('p', sql.NVarChar, Prioridad || 'Normal')
+      .input('hi', sql.NVarChar, HoraInicio || null)
+      .input('hf', sql.NVarChar, HoraFin || null)
+      .input('obs', sql.NVarChar, Observaciones || null)
+      .query(`UPDATE LimpiezaTareas SET PersonalAsignadoId=@pid, Estado=@e, Prioridad=@p, HoraInicio=@hi, HoraFin=@hf, Observaciones=@obs WHERE TareaId=@id`);
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Eliminar tarea
+app.delete('/api/dormitorios/limpieza/tareas/:id', autenticar, async (req, res) => {
+  try {
+    await pool.request().input('id', sql.Int, req.params.id).query(`DELETE FROM LimpiezaTareas WHERE TareaId=@id`);
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Resumen del día
+app.get('/api/dormitorios/limpieza/resumen', autenticar, async (req, res) => {
+  try {
+    const fecha = req.query.fecha || new Date().toISOString().substring(0, 10);
+    const { recordset } = await pool.request().input('f', sql.Date, fecha).query(`
+      SELECT
+        COUNT(*) AS Total,
+        SUM(CASE WHEN Estado='Pendiente' THEN 1 ELSE 0 END) AS Pendientes,
+        SUM(CASE WHEN Estado='En progreso' THEN 1 ELSE 0 END) AS EnProgreso,
+        SUM(CASE WHEN Estado='Completada' THEN 1 ELSE 0 END) AS Completadas,
+        SUM(CASE WHEN Tipo='Diaria' THEN 1 ELSE 0 END) AS Diarias,
+        SUM(CASE WHEN Tipo='Profunda' THEN 1 ELSE 0 END) AS Profundas,
+        SUM(CASE WHEN Tipo='Salida' THEN 1 ELSE 0 END) AS Salidas
+      FROM LimpiezaTareas WHERE FechaProgramada = @f
+    `);
+    // Carga por persona
+    const { recordset: carga } = await pool.request().input('f', sql.Date, fecha).query(`
+      SELECT p.PersonalId, p.Nombre, p.Turno,
+        COUNT(t.TareaId) AS TotalTareas,
+        SUM(CASE WHEN t.Estado='Completada' THEN 1 ELSE 0 END) AS Completadas
+      FROM LimpiezaPersonal p
+      LEFT JOIN LimpiezaTareas t ON t.PersonalAsignadoId = p.PersonalId AND t.FechaProgramada = @f
+      WHERE p.Activo = 1
+      GROUP BY p.PersonalId, p.Nombre, p.Turno
+      ORDER BY p.Nombre
+    `);
+    res.json({ resumen: recordset[0], cargaPersonal: carga });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
