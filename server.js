@@ -1554,6 +1554,14 @@ sql
             )
         `);
 
+        // Firmas digitales check-in / check-out
+        await pool.request().query(`
+          IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('DormitorioOcupantes') AND name='FirmaCheckin')
+            ALTER TABLE dbo.DormitorioOcupantes ADD FirmaCheckin NVARCHAR(MAX) NULL
+          IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('DormitorioOcupantes') AND name='FirmaCheckout')
+            ALTER TABLE dbo.DormitorioOcupantes ADD FirmaCheckout NVARCHAR(MAX) NULL
+        `);
+
         // Migración DuracionDias (batch separado para evitar error de compilación)
         await pool.request().query(`
           IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('PlanesEstancia') AND name='DuracionDias')
@@ -11458,16 +11466,22 @@ app.get('/api/dormitorios/kit/:ocupanteId', autenticar, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// Actualizar cantidades entregadas del kit
+// Actualizar cantidades entregadas del kit + firma check-in
 app.put('/api/dormitorios/kit/:ocupanteId', autenticar, async (req, res) => {
   try {
-    const { items } = req.body;
+    const { items, firmaCheckin } = req.body;
     if (!items || !Array.isArray(items)) return res.status(400).json({ error: 'items requerido' });
     for (const item of items) {
       await pool.request()
         .input('kid', sql.Int, item.KitId)
         .input('cant', sql.Int, item.CantidadEntregada)
         .query(`UPDATE RopaCamaKit SET CantidadEntregada=@cant WHERE KitId=@kid`);
+    }
+    if (firmaCheckin) {
+      await pool.request()
+        .input('id', sql.Int, req.params.ocupanteId)
+        .input('firma', sql.NVarChar, firmaCheckin)
+        .query(`UPDATE DormitorioOcupantes SET FirmaCheckin=@firma WHERE OcupanteId=@id`);
     }
     const { recordset } = await pool.request().input('id', sql.Int, req.params.ocupanteId)
       .query(`SELECT * FROM RopaCamaKit WHERE OcupanteId=@id`);
@@ -11479,7 +11493,7 @@ app.put('/api/dormitorios/kit/:ocupanteId', autenticar, async (req, res) => {
 app.post('/api/dormitorios/checkout/:ocupanteId', autenticar, async (req, res) => {
   try {
     const { ResponsableSalida, InspeccionCama, InspeccionMuebles, InspeccionInfraestructura,
-            SinPertenencias, LimpiezaFinalizada, ObservacionesSalida, kitDevuelto } = req.body || {};
+            SinPertenencias, LimpiezaFinalizada, ObservacionesSalida, kitDevuelto, firmaCheckout } = req.body || {};
     // Update kit devolución
     if (kitDevuelto && Array.isArray(kitDevuelto)) {
       for (const item of kitDevuelto) {
@@ -11499,10 +11513,11 @@ app.post('/api/dormitorios/checkout/:ocupanteId', autenticar, async (req, res) =
       .input('sp', sql.Bit, SinPertenencias != null ? SinPertenencias : null)
       .input('lf', sql.Bit, LimpiezaFinalizada != null ? LimpiezaFinalizada : null)
       .input('obs', sql.NVarChar, ObservacionesSalida || null)
+      .input('firma', sql.NVarChar, firmaCheckout || null)
       .query(`UPDATE DormitorioOcupantes SET Activo=0, FechaCheckOut=GETDATE(),
               ResponsableSalida=@resp, InspeccionCama=@ic, InspeccionMuebles=@im,
               InspeccionInfraestructura=@ii, SinPertenencias=@sp, LimpiezaFinalizada=@lf,
-              ObservacionesSalida=@obs WHERE OcupanteId=@id`);
+              ObservacionesSalida=@obs, FirmaCheckout=@firma WHERE OcupanteId=@id`);
     // Auto-update estado
     const { recordset } = await pool.request().input('id', sql.Int, req.params.ocupanteId).query(`SELECT DormitorioId FROM DormitorioOcupantes WHERE OcupanteId=@id`);
     if (recordset.length) {
